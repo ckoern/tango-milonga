@@ -153,7 +153,7 @@ def test_a_long_class_name_gives_way_to_the_chip(tokens: Tokens, qtbot: QtBot) -
             Tile(
                 key="1",
                 title="1",
-                subtitle="TangoAccessControl",
+                subtitle="TangoAccessControlWithAVeryLongName",
                 chip="NOT RUNNING",
                 category=StateCategory.INACTIVE,
                 footer_left="TangoAccessControl/1",
@@ -169,5 +169,25 @@ def test_a_long_class_name_gives_way_to_the_chip(tokens: Tokens, qtbot: QtBot) -
     assert card.chip.width() >= card.chip.sizeHint().width(), "the chip is never cut"
     assert card.right.width() >= card.right.sizeHint().width()
     assert card.subtitle.displayed().endswith("…")
-    qtbot.waitUntil(lambda: card.subtitle.toolTip() == "TangoAccessControl")
+    qtbot.waitUntil(lambda: card.subtitle.toolTip() == "TangoAccessControlWithAVeryLongName")
     assert card.subtitle.geometry().right() < card.chip.geometry().left()
+
+
+def test_a_device_tile_sets_its_server_in_smaller_type(tokens: Tokens, qtbot: QtBot) -> None:
+    from milonga.ui.theme import FONT_PT, SMALL_FONT_PT
+
+    flow = TileFlow(tokens)
+    qtbot.addWidget(flow)
+    flow.set_tiles(
+        [
+            Tile(key="device", title="device", footer_left="TangoTest/test", small_footer=True),
+            Tile(key="host", title="host", footer_left="4 running"),
+        ]
+    )
+    flow.show()
+    device, host = flow.card("device"), flow.card("host")
+    assert device is not None and host is not None
+    qtbot.waitExposed(device)
+    assert device.left.font().pointSizeF() == SMALL_FONT_PT
+    assert host.left.font().pointSizeF() == FONT_PT
+    assert device.width() == CARD_WIDTH == 300

@@ -137,6 +137,7 @@ def device_tile(snapshot: DeviceSnapshot, label: str) -> Tile:
         category=category,
         footer_left=str(snapshot.info.server),
         footer_right=device_note(snapshot),
+        small_footer=True,
         tooltip=f"{snapshot.name}\n{explanation}" if explanation else str(snapshot.name),
         alert=no_answer or (snapshot.error is not None and not snapshot.info.exported),
     )

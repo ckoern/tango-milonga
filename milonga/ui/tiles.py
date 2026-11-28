@@ -39,7 +39,7 @@ from milonga.core.enums import StateCategory
 from milonga.ui.theme import Tokens, category_color, mono_font, set_role
 from milonga.ui.widgets import ElidedLabel, StateChip
 
-CARD_WIDTH = 260
+CARD_WIDTH = 300
 CARD_GAP = 10
 TICK_WIDTH = 8
 TICK_GAP = 2
@@ -69,6 +69,9 @@ class Tile:
     tooltip: str = ""
     alert: bool = False
     expandable: bool = False
+    small_footer: bool = False
+    """The left footer in the smaller type, for a name that is context, such as
+    a device's server."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +202,8 @@ class TileCard(QFrame):
         self.strip.setVisible(bool(tile.marks))
         self.left.setText(tile.footer_left)
         self.left.setToolTip(tile.tooltip)
+        if (self.left.property("textSize") == "small") != tile.small_footer:
+            set_role(self.left, "textSize", "small" if tile.small_footer else "")
         self.right.setText(tile.footer_right)
         set_role(self, "alert", "true" if tile.alert else "false")
 
