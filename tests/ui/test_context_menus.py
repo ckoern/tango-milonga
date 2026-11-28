@@ -267,7 +267,7 @@ async def test_the_property_menu_offers_undoing_a_pending_edit(
 async def test_a_host_card_offers_open_and_levels(
     context: AppContext, tokens: Tokens
 ) -> None:
-    overview = OverviewPanel(context, tokens, Target.system())
+    overview = OverviewPanel(context, tokens, Target.host_overview())
     overview.refresh()
     await overview.idle()
     items = overview.card_items(HOST)

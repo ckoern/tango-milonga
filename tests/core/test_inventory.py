@@ -1,7 +1,7 @@
 from milonga.core.backend.fake import FakeBackend
 from milonga.core.enums import TangoState
 from milonga.core.names import DeviceName, ServerName
-from milonga.core.services.inventory import Inventory
+from milonga.core.services.inventory import STATE_MAX_AGE, Inventory
 
 DEVICE = DeviceName.parse("sys/tg_test/1")
 MOTOR = DeviceName.parse("id09/motor/phi")
@@ -54,3 +54,27 @@ async def test_resolve_accepts_names_and_aliases(backend: FakeBackend) -> None:
     assert await inventory.resolve("id09/motor/phi") == MOTOR
     assert await inventory.resolve("phi") == MOTOR
     assert await inventory.resolve("nothing") is None
+
+
+async def test_recent_states_are_reused_until_they_age(backend: FakeBackend) -> None:
+    now = [100.0]
+    inventory = Inventory(backend, clock=lambda: now[0])
+    device = DeviceName.parse("sys/tg_test/1")
+
+    await inventory.recent_device_snapshots([device])
+    await inventory.recent_device_snapshots([device])
+    assert backend.call_log.count("get_device_state") == 1
+
+    now[0] += STATE_MAX_AGE
+    await inventory.recent_device_snapshots([device])
+    assert backend.call_log.count("get_device_state") == 2
+
+    await inventory.recent_device_snapshots([device], max_age=0)
+    assert backend.call_log.count("get_device_state") == 3
+
+
+async def test_unexported_devices_are_not_asked_for_their_state(backend: FakeBackend) -> None:
+    inventory = Inventory(backend)
+    (snapshot,) = await inventory.recent_device_snapshots([DeviceName.parse("id09/vac/gauge-1")])
+    assert not snapshot.info.exported
+    assert "get_device_state" not in backend.call_log

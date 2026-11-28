@@ -1,5 +1,6 @@
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDockWidget
 
 from milonga.core.backend.fake import FakeBackend
@@ -23,9 +24,21 @@ async def window(context: AppContext, tokens: Tokens) -> MainWindow:
     return main
 
 
-async def test_the_system_overview_opens_at_startup(window: MainWindow) -> None:
+async def test_the_host_overview_opens_at_startup(window: MainWindow) -> None:
     assert window.tabs.count() == 1
-    assert window.tabs.tabText(0) == "System"
+    assert window.tabs.tabText(0) == "Host Overview"
+
+
+async def test_the_device_overview_is_one_shortcut_away(window: MainWindow) -> None:
+    from PySide6.QtGui import QKeySequence
+
+    action = next(
+        action for action in window.findChildren(QAction) if action.text() == "Device Overview"
+    )
+    assert action.shortcut() == QKeySequence("Ctrl+2")
+    action.trigger()
+    await window.idle()
+    assert window.tabs.tabText(window.tabs.currentIndex()) == "Device Overview"
 
 
 async def test_opening_a_target_adds_one_tab(window: MainWindow) -> None:

@@ -21,7 +21,7 @@ PATH_SEPARATOR = "\t"
 
 
 class TargetKind(StrEnum):
-    SYSTEM = "system"
+    HOST_OVERVIEW = "host-overview"
     TILES = "tiles"
     DEVICE = "device"
     SERVER = "server"
@@ -58,8 +58,13 @@ class Target:
         return cls(TargetKind.HOST, host)
 
     @classmethod
-    def system(cls) -> "Target":
-        return cls(TargetKind.SYSTEM, "system")
+    def host_overview(cls) -> "Target":
+        return cls(TargetKind.HOST_OVERVIEW, "hosts")
+
+    @classmethod
+    def device_overview(cls) -> "Target":
+        """The device tree from its root, as tiles."""
+        return cls.tiles("DEVICES", ())
 
     @classmethod
     def tiles(cls, scope: str, path: Sequence[str]) -> "Target":

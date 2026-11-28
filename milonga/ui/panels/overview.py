@@ -1,4 +1,4 @@
-"""System overview: every controlled host at a glance.
+"""Host overview: every controlled host at a glance.
 
 One tile per host; the strip under the name is one tick per controlled
 server, so a mixed host is visible before reading a single number.
@@ -92,13 +92,13 @@ class OverviewPanel(Panel):
         layout = self.base_layout()
         layout.addLayout(controls)
         layout.addWidget(self.grid, 1)
-        self.header.set_header("System", context.tango_host)
+        self.header.set_header("Host Overview", context.tango_host)
         self.header.chip.setVisible(False)
         self._update_summary()
 
     @property
     def title(self) -> str:
-        return "System"
+        return "Host Overview"
 
     @property
     def cards(self) -> dict[str, object]:
@@ -177,4 +177,4 @@ class OverviewPanel(Panel):
         self.context.open_target(Target.host(host))
 
     def _failed(self, report: ErrorReport) -> None:
-        self.banner.show_error(report, "system")
+        self.banner.show_error(report, "host overview")

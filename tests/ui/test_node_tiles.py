@@ -26,7 +26,7 @@ async def test_a_domain_shows_its_families(context: AppContext, tokens: Tokens) 
     tg_test = panel.grid.card("tg_test")
     assert tg_test is not None
     assert tg_test.chip.text() == "1/1", "one device, exported"
-    assert tg_test.left.text() == "1 member"
+    assert tg_test.left.text() == "1 device"
     assert panel.title == "sys"
     assert "3 families" in panel.summary.text()
 
@@ -120,7 +120,10 @@ async def test_large_branches_are_counted_not_inspected(
     card = panel.grid.card("motor")
     assert card is not None
     assert card.chip.text() == ""
-    assert "members" in card.left.text()
+    assert card.left.text() == "2 devices"
+    assert card.right.text() == "not checked"
+    assert "too many to check" in panel.summary.text()
+    assert "get_device_state" not in backend.call_log
 
 
 def test_a_group_tile_summarises_its_members(tokens: Tokens) -> None:
@@ -133,11 +136,137 @@ def test_a_group_tile_summarises_its_members(tokens: Tokens) -> None:
         Tile(key="a", title="a", category=StateCategory.NOMINAL),
         Tile(key="b", title="b", category=StateCategory.INACTIVE),
     ]
-    mixed = group_tile(node, members, count_only=False)
+    mixed = group_tile(node, members, word="device")
     assert mixed.chip == "1/2"
-    assert mixed.category is StateCategory.WARNING
+    assert mixed.category is StateCategory.INACTIVE, "the worst member colours the group"
     assert mixed.marks == (StateCategory.NOMINAL, StateCategory.INACTIVE)
+    assert mixed.footer_left == "2 devices"
 
-    assert group_tile(node, members[:1], count_only=False).category is StateCategory.NOMINAL
-    assert group_tile(node, members[1:], count_only=False).category is StateCategory.FAULT
-    assert group_tile(node, [], count_only=True).chip == ""
+    assert group_tile(node, members[:1]).category is StateCategory.NOMINAL
+    assert group_tile(node, members[1:]).category is StateCategory.INACTIVE
+    faulty = [*members, Tile(key="c", title="c", category=StateCategory.FAULT)]
+    assert group_tile(node, faulty).category is StateCategory.FAULT
+    assert group_tile(node, members, count_only=True).chip == ""
+    assert group_tile(node, []).footer_left == "empty"
+
+
+def test_a_group_tile_counts_the_leaves_under_its_members() -> None:
+    from milonga.ui.models.tree import NodeKind, TreeNode
+    from milonga.ui.panels.node_tiles import PENDING, group_tile
+    from milonga.ui.tiles import Tile
+
+    node = TreeNode(NodeKind.DOMAIN, "sr", expandable=True)
+    families = [Tile(key="di", title="di", category=StateCategory.WARNING)]
+    devices = [
+        Tile(key="a", title="a", chip="ON", category=StateCategory.NOMINAL),
+        Tile(key="b", title="b", chip="FAULT", category=StateCategory.FAULT),
+        Tile(key="c", title="c", chip=PENDING),
+    ]
+    waiting = group_tile(node, families, devices, member_word="family", word="device")
+    assert waiting.chip == PENDING
+    assert waiting.footer_left == "1 family · 3 devices"
+    assert waiting.footer_right == "checking 1"
+    assert waiting.marks == (StateCategory.WARNING,)
+
+    done = group_tile(node, families, devices[:2], member_word="family", word="device")
+    assert done.chip == "1/2"
+    assert done.category is StateCategory.FAULT
+
+
+def test_a_group_of_unrated_members_has_no_chip() -> None:
+    from milonga.ui.models.tree import NodeKind, TreeNode
+    from milonga.ui.panels.node_tiles import group_tile
+    from milonga.ui.tiles import Tile
+
+    node = TreeNode(NodeKind.OBJECT, "Milonga", expandable=True)
+    properties = [Tile(key="HostGroups", title="HostGroups")]
+    tile = group_tile(node, properties, word="member")
+    assert tile.chip == ""
+    assert tile.category is None
+    assert tile.footer_left == "1 member"
+
+
+# ------------------------------------------------------------- device overview
+
+
+async def _overview(context: AppContext, tokens: Tokens) -> NodeTilesPanel:
+    panel = create_panel(context, tokens, Target.device_overview())
+    assert isinstance(panel, NodeTilesPanel)
+    await panel.idle()
+    return panel
+
+
+async def test_the_device_overview_starts_at_the_domains(
+    context: AppContext, tokens: Tokens
+) -> None:
+    panel = await _overview(context, tokens)
+    assert panel.title == "Device Overview"
+    assert set(panel.grid.cards) == {"id09", "sys", "tango"}
+    id09 = panel.grid.card("id09")
+    assert id09 is not None
+    assert id09.left.text() == "5 families · 6 devices"
+    assert id09.chip.text() == "5/6", "the vacuum gauge is not exported"
+    assert len(id09.strip._marks) == 5, "one mark per family"
+    summary = panel.summary.text()
+    assert "3 domains" in summary
+    assert "1 NOT EXPORTED" in summary
+
+
+async def test_the_device_overview_shows_real_states(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.FAULT
+    panel = await _overview(context, tokens)
+    id09 = panel.grid.card("id09")
+    assert id09 is not None
+    assert id09.chip.text() == "4/6"
+    assert StateCategory.FAULT in id09.strip._marks, "the motor family carries the fault up"
+    assert "1 FAULT" in panel.summary.text()
+    assert backend.call_log.count("get_device_state") == 14, "only exported devices are asked"
+
+
+async def test_a_branch_opened_from_the_overview_reuses_its_states(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    await _overview(context, tokens)
+    asked = backend.call_log.count("get_device_state")
+    family = await _tiles(context, tokens, Scope.DEVICES, "id09", "motor")
+    assert set(family.grid.cards) == {"phi", "theta"}
+    assert backend.call_log.count("get_device_state") == asked
+
+
+async def test_refresh_asks_the_devices_again(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    panel = await _overview(context, tokens)
+    backend.devices[DeviceName.parse("sys/tg_test/1")].state = TangoState.ALARM
+    panel.refresh()
+    await panel.idle()
+    sys = panel.grid.card("sys")
+    assert sys is not None
+    assert sys.chip.text() == "2/3"
+    assert "1 ALARM" in panel.summary.text()
+
+
+async def test_states_fill_in_a_chunk_at_a_time(
+    context: AppContext, tokens: Tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.ui.panels import node_tiles
+
+    monkeypatch.setattr(node_tiles, "CHUNK", 1)
+    seen: list[str] = []
+    original = NodeTilesPanel._show_states
+
+    def spy(self: NodeTilesPanel, generation: int, described: list) -> None:
+        original(self, generation, described)
+        seen.append(self.summary.text())
+
+    monkeypatch.setattr(NodeTilesPanel, "_show_states", spy)
+    await _overview(context, tokens)
+    assert len(seen) == 15
+    assert "checking" in seen[0]
+    assert "checking" not in seen[-1]
