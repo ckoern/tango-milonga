@@ -442,8 +442,9 @@ async def test_expanding_a_level_opens_the_shallowest_closed_branches(
     assert ("id09", "motor") in panel.expanded
     assert ("sys", "tg_test") in panel.expanded
     panel.expand_level()
-    assert labels(panel.expand_items())[0] == "Expand one more level"
+    assert labels(panel.expand_items())[:2] == ["Expand all", "Expand one more level"]
     assert not entry(panel.expand_items(), "Expand one more level").enabled, "devices are leaves"
+    assert not entry(panel.expand_items(), "Expand all").enabled, "nothing left closed"
 
 
 async def test_expanding_a_level_stops_short_of_too_many_cards(
@@ -453,9 +454,12 @@ async def test_expanding_a_level_stops_short_of_too_many_cards(
 
     monkeypatch.setattr(node_tiles, "CARD_LIMIT", 5)
     panel = await _overview(context, tokens)
-    item = panel.expand_items()[0]
+    item = panel.expand_items()[1]
     assert item is not None
     assert item.label == "Expand one more level (too many tiles)"
+    assert labels(panel.expand_items())[0] == "Expand all (too many tiles)"
+    panel.expand_all()
+    assert panel.expanded == frozenset()
     assert not item.enabled
     panel.expand_level()
     assert panel.expanded == frozenset()
@@ -683,3 +687,20 @@ async def test_the_path_above_a_branch_leads_back_up(context: AppContext, tokens
     overview = await _overview(context, tokens)
     assert overview.header.path.isHidden(), "the top has nowhere further up"
     assert overview.header.context.plain() == context.tango_host
+
+
+async def test_expand_all_opens_every_depth_at_once(context: AppContext, tokens: Tokens) -> None:
+    panel = await _overview(context, tokens)
+    assert entry(panel.expand_items(), "Expand all").enabled
+    panel.expand_all()
+    assert panel.expanded == {
+        ("id09",),
+        *{("id09", family) for family in ("alarm", "det", "icepap", "motor", "vac")},
+        ("sys",),
+        *{("sys", family) for family in ("access_control", "database", "tg_test")},
+        ("tango",),
+        ("tango", "admin"),
+    }
+    phi = panel.grid.card(("id09", "motor", "phi"))
+    assert phi is not None and phi.chip.text() == "ON"
+    assert not entry(panel.expand_items(), "Expand all").enabled

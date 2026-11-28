@@ -698,6 +698,34 @@ class NodeTilesPanel(Panel):
                 added += sum(1 for child in branch.children if self._shown(child))
         return on_screen + added
 
+    def all_paths(self) -> list[TilePath]:
+        """Every branch that can open, at every depth."""
+        found: list[TilePath] = []
+
+        def visit(branches: Sequence[Branch], path: TilePath) -> None:
+            for branch in branches:
+                if is_group(branch.node) and branch.children:
+                    here = (*path, branch.node.label)
+                    found.append(here)
+                    visit(branch.children, here)
+
+        visit(self._branches, ())
+        return found
+
+    def _cards_when_all_open(self) -> int:
+        def count(branches: Sequence[Branch]) -> int:
+            return sum(
+                1 + count(branch.children) for branch in branches if self._shown(branch)
+            )
+
+        return count(self._branches)
+
+    def expand_all(self) -> None:
+        if self._cards_when_all_open() > CARD_LIMIT:
+            return
+        self._expanded.update(self.all_paths())
+        self._render()
+
     def expand_level(self) -> None:
         paths = self.next_level()
         if not paths or self._cards_after(paths) > CARD_LIMIT:
@@ -732,7 +760,14 @@ class NodeTilesPanel(Panel):
         self._memo.clear()
         level = self.next_level()
         too_many = bool(level) and self._cards_after(level) > CARD_LIMIT
+        closed = [path for path in self.all_paths() if path not in self._expanded]
+        all_too_many = bool(closed) and self._cards_when_all_open() > CARD_LIMIT
         return [
+            MenuEntry(
+                "Expand all (too many tiles)" if all_too_many else "Expand all",
+                self.expand_all,
+                bool(closed) and not all_too_many,
+            ),
             MenuEntry(
                 "Expand one more level (too many tiles)" if too_many else "Expand one more level",
                 self.expand_level,
