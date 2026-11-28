@@ -22,10 +22,8 @@ from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
-    QLabel,
     QMenu,
     QPushButton,
-    QSizePolicy,
     QToolButton,
     QWidget,
 )
@@ -46,6 +44,7 @@ from milonga.ui.panels.base import Panel
 from milonga.ui.panels.overview import host_tile
 from milonga.ui.theme import Tokens
 from milonga.ui.tiles import Tile, TileNode, TilePath, TileTree
+from milonga.ui.widgets import ElidedLabel
 
 
 def counted(amount: int, word: str) -> str:
@@ -309,8 +308,7 @@ class NodeTilesPanel(Panel):
         self._memo: dict[int, Tile] = {}
         self._problems_only = False
 
-        self.summary = QLabel(self)
-        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.summary = ElidedLabel(self)
         self.refresh_button = QPushButton("Refresh", self)
         self.refresh_button.clicked.connect(self.refresh)
         controls = QHBoxLayout()
@@ -710,7 +708,6 @@ class NodeTilesPanel(Panel):
                 parts.append(f"{hidden} fine, hidden")
         text = "   ·   ".join(parts) or "nothing"
         self.summary.setText(text)
-        self.summary.setToolTip(text)
 
     # -------------------------------------------------------------------- opening
 

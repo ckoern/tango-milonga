@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 
 from milonga.core.enums import StateCategory
 from milonga.ui.theme import Tokens, category_color, mono_font, set_role
-from milonga.ui.widgets import StateChip
+from milonga.ui.widgets import ElidedLabel, StateChip
 
 CARD_WIDTH = 260
 CARD_GAP = 10
@@ -138,16 +138,15 @@ class TileCard(QFrame):
         self.expander.setToolTip("Expand in place")
         self.expander.clicked.connect(self._expand)
         self.expander.setVisible(False)
-        self.title = QLabel(self)
+        self.title = ElidedLabel(self)
         font = mono_font()
         font.setBold(True)
         self.title.setFont(font)
-        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.chip = StateChip(tokens, self)
-        self.subtitle = QLabel(self)
+        self.subtitle = ElidedLabel(self)
         set_role(self.subtitle, "role", "muted")
         self.strip = MarkStrip(tokens, self)
-        self.left = QLabel(self)
+        self.left = ElidedLabel(self)
         set_role(self.left, "role", "muted")
         self.right = QLabel(self)
         set_role(self.right, "role", "muted")
@@ -159,13 +158,13 @@ class TileCard(QFrame):
         top.addWidget(self.title, 1)
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
-        head.addWidget(self.subtitle)
-        head.addStretch(1)
+        head.setSpacing(8)
+        head.addWidget(self.subtitle, 1)
         head.addWidget(self.chip)
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
-        footer.addWidget(self.left)
-        footer.addStretch(1)
+        footer.setSpacing(8)
+        footer.addWidget(self.left, 1)
         footer.addWidget(self.right)
 
         layout = QVBoxLayout(self)
@@ -387,9 +386,8 @@ class SectionHeader(QFrame):
         self.subtitle = QLabel(self)
         set_role(self.subtitle, "role", "muted")
         self.strip = MarkStrip(tokens, self)
-        self.summary = QLabel(self)
+        self.summary = ElidedLabel(self)
         set_role(self.summary, "role", "muted")
-        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.chip = StateChip(tokens, self)
 
         layout = QHBoxLayout(self)

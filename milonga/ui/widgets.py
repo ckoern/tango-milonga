@@ -1,6 +1,7 @@
 """Small shared widgets: state chips, section headings, error banners."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -27,6 +28,8 @@ class StateChip(QLabel):
         self.setObjectName("stateChip")
         self.setFont(mono_font())
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # A chip is read whole or not at all: the text beside it gives way.
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.category = StateCategory.UNKNOWN
         self.set_state("UNKNOWN", StateCategory.UNKNOWN)
 
@@ -34,6 +37,49 @@ class StateChip(QLabel):
         self.setText(text)
         self.category = category
         set_role(self, "chip", chip_name(category))
+
+
+class ElidedLabel(QLabel):
+    """One line that ends in "…" when it has no room, instead of being cut.
+
+    It asks for no width of its own, so whatever sits beside it keeps its
+    size; the whole text is in the tooltip whenever it is shortened."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self._tooltip = ""
+
+    def setToolTip(self, text: str) -> None:
+        self._tooltip = text
+        super().setToolTip(text)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def displayed(self) -> str:
+        """The text as it fits now."""
+        width = self.contentsRect().width()
+        return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, width)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        shown = self.displayed()
+        if shown != self.text() and not self._tooltip:
+            super().setToolTip(self.text())
+        elif shown == self.text() and not self._tooltip:
+            super().setToolTip("")
+        painter = QPainter(self)
+        style = self.style()
+        style.drawItemText(
+            painter,
+            self.contentsRect(),
+            int(self.alignment()),
+            self.palette(),
+            self.isEnabled(),
+            shown,
+            self.foregroundRole(),
+        )
+        painter.end()
 
 
 class SectionLabel(QLabel):

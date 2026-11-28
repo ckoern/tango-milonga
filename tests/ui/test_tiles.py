@@ -143,3 +143,31 @@ def test_a_grid_keeps_its_flat_interface(tokens: Tokens) -> None:
     grid.set_tiles([_tile("a"), _tile("b")])
     grid.update_tile(Tile(key="c", title="c"))
     assert list(grid.cards) == ["a", "b", "c"]
+
+
+def test_a_long_class_name_gives_way_to_the_chip(tokens: Tokens, qtbot: QtBot) -> None:
+    flow = TileFlow(tokens)
+    qtbot.addWidget(flow)
+    flow.set_tiles(
+        [
+            Tile(
+                key="1",
+                title="1",
+                subtitle="TangoAccessControl",
+                chip="NOT RUNNING",
+                category=StateCategory.INACTIVE,
+                footer_left="TangoAccessControl/1",
+                footer_right="not exported",
+            )
+        ]
+    )
+    flow.resize(CARD_WIDTH + 20, 200)
+    flow.show()
+    card = flow.card("1")
+    assert card is not None
+    qtbot.waitExposed(card)
+    assert card.chip.width() >= card.chip.sizeHint().width(), "the chip is never cut"
+    assert card.right.width() >= card.right.sizeHint().width()
+    assert card.subtitle.displayed().endswith("…")
+    qtbot.waitUntil(lambda: card.subtitle.toolTip() == "TangoAccessControl")
+    assert card.subtitle.geometry().right() < card.chip.geometry().left()
