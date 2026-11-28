@@ -71,3 +71,14 @@ def test_a_stopped_controlled_server_round_trips_as_the_starter_writes_it() -> N
     stopped = ServerLine(ServerName("TangoTest", "test"), ServerRunState.STOPPED, True, 1)
     assert format_server_line(stopped) == "TangoTest/test\tFAULT\t1\t1\t0"
     assert parse_server_line(format_server_line(stopped)) == stopped
+
+
+def test_a_name_with_an_at_sign_is_parsed() -> None:
+    line = parse_server_line("MyServer/beamline-host@70\tON\t1\t2\t1")
+    assert line is not None
+    assert line.name == ServerName("MyServer", "beamline-host@70")
+
+
+def test_an_unparseable_name_skips_only_its_line() -> None:
+    lines = parse_server_lines(["A/1\tON\t1\t1", "A/1/2\tON\t1\t1"])
+    assert [line.name for line in lines] == [ServerName("A", "1")]

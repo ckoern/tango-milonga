@@ -4,7 +4,9 @@ import re
 from dataclasses import dataclass
 from functools import total_ordering
 
-_SEGMENT = re.compile(r"^[A-Za-z0-9_\-.+*]+$")
+# Tango itself only reserves the separator: sites register names such as
+# ``MyServer/host@70``, so anything visible except "/" is a valid field.
+_SEGMENT = re.compile(r"^[^/\s\x00-\x1f\x7f]+$")
 _URI_PREFIX = re.compile(r"^(?:tango://)?(?P<host>[^/]+:\d+)/(?P<rest>.+)$", re.IGNORECASE)
 
 

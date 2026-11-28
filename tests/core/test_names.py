@@ -65,3 +65,16 @@ def test_servers_and_attributes_ignore_case_too() -> None:
     device = DeviceName.parse("sys/tg_test/1")
     assert AttributeRef(device, "State") == AttributeRef(device, "state")
     assert DeviceName.parse("a/b/c") != ServerName.parse("a/b")
+
+
+def test_server_names_accept_what_tango_accepts() -> None:
+    # Seen on a site after Astor put a server under Starter control.
+    server = ServerName.parse("MyServer/beamline-host@70")
+    assert server.instance == "beamline-host@70"
+    assert str(server.admin_device) == "dserver/MyServer/beamline-host@70"
+
+
+@pytest.mark.parametrize("text", ["a/b c", "a/b\tc", "a/", "/b"])
+def test_server_names_still_reject_separators_and_blanks(text: str) -> None:
+    with pytest.raises(TangoNameError):
+        ServerName.parse(text)
