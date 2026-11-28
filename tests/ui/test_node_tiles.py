@@ -253,24 +253,60 @@ async def test_refresh_asks_the_devices_again(
     assert "1 ALARM" in panel.summary.text()
 
 
-async def test_states_fill_in_a_chunk_at_a_time(
+async def test_each_tile_shows_as_soon_as_its_device_answers(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    """A device whose host is down takes seconds to fail; it holds up only
+    its own tile."""
+    import asyncio
+
+    from PySide6.QtWidgets import QApplication
+
+    slow = DeviceName.parse("sys/tg_test/1")
+    release = asyncio.Event()
+    answer = backend.get_device_state
+
+    async def get_device_state(device: DeviceName):  # type: ignore[no-untyped-def]
+        if device == slow:
+            await release.wait()
+        return await answer(device)
+
+    backend.get_device_state = get_device_state  # type: ignore[method-assign]
+    panel = create_panel(context, tokens, Target.tiles("DEVICES", ("sys",)))
+    assert isinstance(panel, NodeTilesPanel)
+
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        QApplication.processEvents()
+        database = panel.grid.card("database")
+        if database is not None and database.chip.text() == "1/1":
+            break
+    else:
+        raise AssertionError("the database's tile waited for the slow device")
+    tg_test = panel.grid.card("tg_test")
+    assert tg_test is not None and tg_test.chip.text() == "…"
+    assert "checking 1…" in panel.summary.text()
+
+    release.set()
+    await panel.idle()
+    assert tg_test.chip.text() == "1/1"
+    assert "checking" not in panel.summary.text()
+
+
+async def test_answers_are_drawn_together_not_one_by_one(
     context: AppContext, tokens: Tokens, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from milonga.ui.panels import node_tiles
+    renders: list[int] = []
+    original = NodeTilesPanel._render
 
-    monkeypatch.setattr(node_tiles, "CHUNK", 1)
-    seen: list[str] = []
-    original = NodeTilesPanel._show_states
+    def counting(self: NodeTilesPanel) -> None:
+        renders.append(len(self._described))
+        original(self)
 
-    def spy(self: NodeTilesPanel, generation: int, described: list) -> None:
-        original(self, generation, described)
-        seen.append(self.summary.text())
-
-    monkeypatch.setattr(NodeTilesPanel, "_show_states", spy)
+    monkeypatch.setattr(NodeTilesPanel, "_render", counting)
     await _overview(context, tokens)
-    assert len(seen) == 15
-    assert "checking" in seen[0]
-    assert "checking" not in seen[-1]
+    assert renders[-1] == 15, "the last answer is drawn at once"
+    assert len(renders) < 15, "fourteen answers arriving together are not fourteen redraws"
 
 
 # ------------------------------------------------------------ expanding in place

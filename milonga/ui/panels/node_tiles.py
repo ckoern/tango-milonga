@@ -8,9 +8,9 @@ deep as the tree goes.
 
 Loading happens in two passes. The first walks the database down to the
 leaves (devices, servers, hosts) and shows every tile at once, with its
-counts and a pending chip. The second asks the leaves how they are, a chunk at
-a time, and each answer updates the tiles above it — so a large system shows
-its shape immediately and fills in its states as they arrive.
+counts and a pending chip. The second asks the leaves how they are, a few at
+a time, and each answer shows as soon as it arrives — so a device whose host
+is down, and takes seconds to fail, holds up nothing but its own tile.
 """
 
 import asyncio
@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from milonga.core.enums import DeviceAvailability, StateCategory
-from milonga.core.errors import ErrorReport, ObjectNotFound
+from milonga.core.errors import ErrorReport, ObjectNotFound, TangoError
 from milonga.core.model import DeviceSnapshot, HostSnapshot
 from milonga.core.names import DeviceName, ServerName
 from milonga.core.services.diagnostics import Diagnostics, ServerDetail, format_uptime
@@ -60,8 +60,12 @@ MEMBER_LIMIT = 5000
 every device of a whole site how it is would be a flood of calls. Expanding a
 branch then asks the leaves under it, if they are no more than this."""
 
-CHUNK = 32
-"""Leaves asked per round; each round updates the tiles once."""
+IN_FLIGHT = 8
+"""Leaves asked at the same time, for the whole panel."""
+
+RENDER_INTERVAL_MS = 100
+"""Answers arriving closer together than this are drawn together: a view of
+thousands of devices redraws a few times a second, not once per device."""
 
 PENDING = "…"
 
@@ -306,6 +310,11 @@ class NodeTilesPanel(Panel):
         self._generation = 0
         self._max_age = STATE_MAX_AGE
         self._states: list[asyncio.Task[None]] = []
+        self._slots = asyncio.Semaphore(IN_FLIGHT)
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(RENDER_INTERVAL_MS)
+        self._render_timer.timeout.connect(self._render)
         self._memo: dict[int, Tile] = {}
         self._problems_only = False
 
@@ -428,19 +437,21 @@ class NodeTilesPanel(Panel):
                 if (branch := self.branch(path)) is not None
                 for leaf in branch.leaves()
             ]
-        self._render()
-        self._request(generation, leaves)
+        if not self._request(generation, leaves):
+            self._render()
 
     # ----------------------------------------------------------- the second pass
 
-    def _request(self, generation: int, leaves: Sequence[TreeNode]) -> None:
+    def _request(self, generation: int, leaves: Sequence[TreeNode]) -> bool:
+        """Ask the leaves not asked yet; says whether there were any, in which
+        case the view has been redrawn with them pending."""
         waiting = [
             leaf
             for leaf in dict.fromkeys(leaves)
             if id(leaf) not in self._described and id(leaf) not in self._requested
         ]
         if not waiting:
-            return
+            return False
         self._requested.update(id(leaf) for leaf in waiting)
         self._render()
         task = self.runner.run(
@@ -451,45 +462,49 @@ class NodeTilesPanel(Panel):
             task.add_done_callback(
                 lambda done: self._states.remove(done) if done in self._states else None
             )
+        return True
 
     async def _describe_all(
         self, generation: int, leaves: Sequence[TreeNode], max_age: float
     ) -> None:
-        """One chunk after another, so the calls in flight stay bounded."""
-        for start in range(0, len(leaves), CHUNK):
-            described = await self._describe(leaves[start : start + CHUNK], max_age)
-            self._show_states(generation, described)
+        """Every leaf on its own, a few at a time; each shows when it answers.
 
-    async def _describe(
-        self, leaves: Sequence[TreeNode], max_age: float
-    ) -> list[tuple[TreeNode, Tile]]:
-        devices = [leaf for leaf in leaves if isinstance(leaf.payload, DeviceName)]
-        servers = [leaf for leaf in leaves if isinstance(leaf.payload, ServerName)]
-        described: list[tuple[TreeNode, Tile]] = []
-        if devices:
-            snapshots = await self.context.inventory.recent_device_snapshots(
-                [leaf.payload for leaf in devices], max_age=max_age
-            )
-            described += [
-                (leaf, device_tile(snapshot, leaf.label))
-                for leaf, snapshot in zip(devices, snapshots, strict=True)
-            ]
-        if servers:
-            details = await Diagnostics(self.context.backend).server_details(
-                [leaf.payload for leaf in servers]
-            )
-            described += [
-                (leaf, server_tile(detail, leaf))
-                for leaf, detail in zip(servers, details, strict=True)
-            ]
-        return described
+        The last answer is drawn at once, so a finished load never waits for
+        the timer."""
 
-    def _show_states(self, generation: int, described: list[tuple[TreeNode, Tile]]) -> None:
+        async def one(leaf: TreeNode) -> None:
+            async with self._slots:
+                try:
+                    tile = await self._describe(leaf, max_age)
+                except TangoError as error:
+                    self._failed(ErrorReport.from_exception(error))
+                    return
+            if tile is not None:
+                self._show_state(generation, leaf, tile)
+
+        await asyncio.gather(*(one(leaf) for leaf in leaves))
+        if generation == self._generation:
+            self._render_timer.stop()
+            self._render()
+
+    async def _describe(self, leaf: TreeNode, max_age: float) -> Tile | None:
+        if isinstance(leaf.payload, DeviceName):
+            (snapshot,) = await self.context.inventory.recent_device_snapshots(
+                [leaf.payload], max_age=max_age
+            )
+            return device_tile(snapshot, leaf.label)
+        if isinstance(leaf.payload, ServerName):
+            detail = await Diagnostics(self.context.backend).server_detail(leaf.payload)
+            return server_tile(detail, leaf)
+        return None
+
+    def _show_state(self, generation: int, leaf: TreeNode, tile: Tile) -> None:
+        """Record an answer; draw it with the others arriving about now."""
         if generation != self._generation:
             return
-        for leaf, tile in described:
-            self._described[id(leaf)] = tile
-        self._render()
+        self._described[id(leaf)] = tile
+        if not self._render_timer.isActive():
+            self._render_timer.start()
 
     # ------------------------------------------------------------------ expanding
 
