@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from milonga.core.enums import ServerRunState
-from milonga.core.names import ServerName
+from milonga.core.names import ServerName, TangoNameError
 
 _SPLIT = re.compile(r"[\t]+|\s{2,}|\s+")
 
@@ -55,11 +55,14 @@ def format_server_line(line: ServerLine) -> str:
 
 
 def parse_server_line(text: str) -> ServerLine | None:
-    """Return ``None`` for a line that does not carry a server name."""
+    """Return ``None`` for a line that does not carry a usable server name."""
     fields = [field for field in _SPLIT.split(text.strip()) if field]
     if not fields or "/" not in fields[0]:
         return None
-    name = ServerName.parse(fields[0])
+    try:
+        name = ServerName.parse(fields[0])
+    except TangoNameError:
+        return None
     reported = fields[1].upper() if len(fields) > 1 else ""
     alive = _as_bool(fields[4]) if len(fields) > 4 else None
     controlled = _as_bool(fields[2]) if len(fields) > 2 else False

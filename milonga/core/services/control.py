@@ -6,6 +6,7 @@ count) has to match what the tree shows.
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -22,6 +23,8 @@ from milonga.core.model import (
 from milonga.core.names import AttributeRef, DeviceName, ServerName, starter_device
 from milonga.core.services.starter_protocol import ServerLine, parse_server_lines
 from milonga.core.tasks import gather_limited, gather_settled
+
+_log = logging.getLogger(__name__)
 
 SERVERS_ATTRIBUTE = "Servers"
 STARTER_CLASS = "Starter"
@@ -60,9 +63,14 @@ def build_host_snapshot(
 
 
 def unreachable_host(
-    host: str, error: TangoError | ErrorReport, *, group: str = ""
+    host: str, error: Exception | ErrorReport, *, group: str = ""
 ) -> HostSnapshot:
-    report = error if isinstance(error, ErrorReport) else ErrorReport.from_exception(error)
+    if isinstance(error, ErrorReport):
+        report = error
+    elif isinstance(error, TangoError):
+        report = ErrorReport.from_exception(error)
+    else:
+        report = ErrorReport(str(error), type(error).__name__)
     return HostSnapshot(
         name=host, starter=starter_device(host), group=group, error=report
     )
@@ -173,6 +181,10 @@ class StarterControl:
             if isinstance(result, HostSnapshot):
                 snapshots.append(result)
             elif isinstance(result, TangoError):
+                snapshots.append(unreachable_host(host, result, group=groups.get(host, "")))
+            elif isinstance(result, Exception):
+                # A bug or unexpected data on one host must not blank the overview.
+                _log.error("loading host %s failed", host, exc_info=result)
                 snapshots.append(unreachable_host(host, result, group=groups.get(host, "")))
             elif isinstance(result, BaseException):
                 raise result

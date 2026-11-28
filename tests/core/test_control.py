@@ -253,3 +253,33 @@ async def test_a_server_stopped_elsewhere_starts_at_once(backend: FakeBackend) -
     began = time.monotonic()
     await control.start_server(HOST, TEST)
     assert time.monotonic() - began < 1.0
+
+
+async def test_a_server_name_with_an_at_sign_is_listed(
+    control: StarterControl, backend: FakeBackend
+) -> None:
+    server = backend.register_server("Spare/id09-srv-02@70", HOST, running=True)
+    snapshot = await control.host_snapshot(HOST)
+    assert snapshot.error is None
+    assert any(item.name == server.name for item in snapshot.servers)
+
+
+async def test_one_failing_host_does_not_break_the_others(
+    control: StarterControl, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hosts = await backend.get_host_list()
+    original = backend.get_host_server_list
+
+    async def broken(host: str) -> tuple[ServerName, ...]:
+        if host == HOST:
+            raise ValueError("unexpected data")
+        return await original(host)
+
+    monkeypatch.setattr(backend, "get_host_server_list", broken)
+    snapshots = {snapshot.name: snapshot for snapshot in await control.host_snapshots(hosts)}
+    assert set(snapshots) == set(hosts)
+    failed = snapshots[HOST]
+    assert failed.state is HostState.UNREACHABLE
+    assert failed.error is not None
+    assert failed.error.reason == "ValueError"
+    assert any(s.error is None for name, s in snapshots.items() if name != HOST)

@@ -13,6 +13,7 @@ there and handed to the event loop with ``call_soon_threadsafe``.
 
 import asyncio
 import itertools
+import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -78,9 +79,11 @@ from milonga.core.model import (
     PropertyHistoryEntry,
     ServerInfo,
 )
-from milonga.core.names import AttributeRef, DeviceName, ServerName
+from milonga.core.names import AttributeRef, DeviceName, ServerName, TangoNameError
 
 T = TypeVar("T")
+
+_log = logging.getLogger(__name__)
 
 ADMIN_DOMAIN = "dserver"
 ADMIN_CLASS = "DServer"
@@ -337,6 +340,20 @@ def _strings(values: Any) -> tuple[str, ...]:
     return tuple(str(value) for value in values)
 
 
+def _server_names(values: Any) -> tuple[ServerName, ...]:
+    """Parse a database server list, skipping entries that are not server names.
+
+    One malformed row must not hide every other server of the host.
+    """
+    names: list[ServerName] = []
+    for value in _strings(values):
+        try:
+            names.append(ServerName.parse(value))
+        except TangoNameError as error:
+            _log.warning("ignoring server %r from the database: %s", value, error)
+    return tuple(sorted(names))
+
+
 def _dev_info(registration: DeviceRegistration) -> Any:
     info = tango.DbDevInfo()
     info.name = str(registration.name)
@@ -544,11 +561,11 @@ class PyTangoBackend:
         servers = await self._db(
             "get_host_server_list", lambda db: db.get_host_server_list(host), host
         )
-        return tuple(sorted(ServerName.parse(name) for name in servers))
+        return _server_names(servers)
 
     async def get_server_list(self, pattern: str = "*") -> tuple[ServerName, ...]:
         servers = await self._db("get_server_list", lambda db: db.get_server_list(pattern))
-        return tuple(sorted(ServerName.parse(name) for name in servers))
+        return _server_names(servers)
 
     async def get_server_info(self, server: ServerName) -> ServerInfo:
         fields = await self._db(
