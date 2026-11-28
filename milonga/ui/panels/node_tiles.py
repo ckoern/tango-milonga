@@ -376,7 +376,7 @@ class NodeTilesPanel(Panel):
         layout.addWidget(self.grid, 1)
         self.header.set_header(self.title, "" if self.path else context.tango_host)
         if self.path:
-            self.header.set_context(self.breadcrumb(), " ▸ ")
+            self.header.set_path(self.breadcrumb())
         self.header.chip.setVisible(False)
         self._reload(max_age=STATE_MAX_AGE)
 

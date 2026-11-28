@@ -209,10 +209,14 @@ class HeaderBar(QWidget):
         self.context = LinkLabel(tokens, parent=self)
         set_role(self.context, "role", "muted")
         self.context.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.path = LinkLabel(tokens, " ▸ ", self)
+        set_role(self.path, "role", "muted")
+        self.path.setVisible(False)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
+        layout.addWidget(self.path)
         layout.addWidget(self.name)
         layout.addWidget(self.chip)
         layout.addWidget(self.context, 1)
@@ -224,6 +228,12 @@ class HeaderBar(QWidget):
     def set_context(self, parts: Sequence[LinkPart], separator: str = " · ") -> None:
         self.context._separator = separator
         self.context.set_parts(parts)
+
+    def set_path(self, parts: Sequence[LinkPart]) -> None:
+        """The levels above the object, read before its name:
+        ``Device Overview ▸ sys ▸`` **database**."""
+        self.path.set_parts([*parts, ("", None)] if parts else [])
+        self.path.setVisible(bool(parts))
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         self.menuRequested.emit(event.pos())

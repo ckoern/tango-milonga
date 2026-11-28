@@ -666,13 +666,20 @@ async def test_the_path_above_a_branch_leads_back_up(context: AppContext, tokens
     opened: list[Target] = []
     context.open_target = opened.append
     panel = await _tiles(context, tokens, Scope.DEVICES, "id09", "motor")
-    assert panel.header.context.plain() == "Device Overview ▸ id09"
-    panel.header.context.follow("id09")
+    path = panel.header.path
+    assert path.plain() == "Device Overview ▸ id09 ▸ ", "read before the name: motor"
+    layout = panel.header.layout()
+    assert layout is not None
+    assert layout.indexOf(path) < layout.indexOf(panel.header.name)
+    assert panel.header.name.text() == "motor"
+    assert panel.header.context.plain() == ""
+    path.follow("id09")
     assert opened[-1] == Target.tiles("DEVICES", ("id09",))
-    panel.header.context.follow("Device Overview")
+    path.follow("Device Overview")
     assert opened[-1] == Target.device_overview()
 
     servers = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
-    assert servers.header.context.links() == ["Servers"]
+    assert servers.header.path.links() == ["Servers"]
     overview = await _overview(context, tokens)
-    assert overview.header.context.links() == [], "the top has nowhere further up"
+    assert overview.header.path.isHidden(), "the top has nowhere further up"
+    assert overview.header.context.plain() == context.tango_host
