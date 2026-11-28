@@ -348,6 +348,10 @@ class HostPanel(Panel):
             MenuEntry(
                 "Open server panel", lambda: self.context.open_target(Target.server(server))
             ),
+            MenuEntry(
+                "Show devices",
+                lambda: self.context.open_target(Target.server_devices(server)),
+            ),
         ]
 
     def _context_menu(self, point: QPoint) -> None:

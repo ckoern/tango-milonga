@@ -44,7 +44,7 @@ from milonga.ui.panels.base import Panel
 from milonga.ui.panels.overview import host_tile
 from milonga.ui.theme import Tokens
 from milonga.ui.tiles import Tile, TileNode, TilePath, TileTree
-from milonga.ui.widgets import ElidedLabel
+from milonga.ui.widgets import ElidedLabel, LinkPart
 
 
 def counted(amount: int, word: str) -> str:
@@ -101,10 +101,13 @@ def is_settled_fine(tile: Tile) -> bool:
 
 LEAF_WORDS: dict[NodeKind, str] = {
     NodeKind.DEVICE: "device",
-    NodeKind.SERVER: "server",
     NodeKind.HOST: "host",
 }
 """Kinds that are described by asking them, not by what they contain."""
+
+ASKED_GROUPS = frozenset({NodeKind.SERVER})
+"""Branches that are also asked about themselves: a server is described by its
+devices, and by whether its process runs."""
 
 
 SEVERITY: tuple[StateCategory, ...] = (
@@ -147,33 +150,44 @@ def device_tile(snapshot: DeviceSnapshot, label: str) -> Tile:
     )
 
 
-def server_tile(detail: ServerDetail, node: TreeNode) -> Tile:
-    tile = Tile(
-        key=node.label,
-        title=node.label,
-        subtitle=node.detail or "—",
-        chip="RUNNING" if detail.running else "STOPPED",
-        category=StateCategory.NOMINAL if detail.running else StateCategory.FAULT,
-        footer_left=f"pid {detail.pid}" if detail.pid else "not running",
-        footer_right=format_uptime(detail.uptime()) if detail.running else "",
-        tooltip=str(detail.name),
-    )
+def server_note(detail: ServerDetail) -> tuple[str, str, bool]:
+    """Whether a server's process runs, for the corner of its tile: the short
+    text, a sentence for the tooltip, and whether it needs attention."""
     if detail.stale:
-        return replace(
-            tile,
-            footer_right="stale export",
-            tooltip=f"{detail.name}\nIts admin device is still exported, but nothing "
-            "answers: it stopped without unexporting.",
+        return (
+            "stale export",
+            "Not running: its admin device is still exported, but nothing answers; "
+            "it stopped without unexporting.",
+            False,
         )
     if detail.error is not None:
-        return replace(
-            tile,
-            chip=NO_ANSWER,
-            category=StateCategory.UNKNOWN,
-            tooltip=f"{detail.name}\n{detail.error.message}",
-            alert=True,
+        return NO_ANSWER.lower(), f"Running, but it does not answer: {detail.error.message}", True
+    if detail.running:
+        since = detail.started_at.strftime("%Y-%m-%d %H:%M") if detail.started_at else "?"
+        return (
+            f"pid {detail.pid}" if detail.pid else "running",
+            f"Running since {since}, up {format_uptime(detail.uptime())}.",
+            False,
         )
-    return tile
+    return "stopped", "Not running.", False
+
+
+def server_group_tile(tile: Tile, node: TreeNode, detail: ServerDetail | None, asked: bool) -> Tile:
+    """A server as a branch of its devices, with its own run state in the corner.
+
+    The chip and colour stay those of its devices, as for any branch, so a
+    running server with a faulty device is a problem like any other."""
+    subtitle = node.detail or node.kind.value
+    if detail is None:
+        return replace(tile, subtitle=subtitle, footer_right=PENDING if asked else "")
+    note, explanation, alert = server_note(detail)
+    return replace(
+        tile,
+        subtitle=subtitle,
+        footer_right=note,
+        tooltip=f"{detail.name}\n{explanation}",
+        alert=alert or tile.alert,
+    )
 
 
 def pending_tile(node: TreeNode, chip: str = PENDING) -> Tile:
@@ -214,6 +228,17 @@ class Branch:
             return
         for child in self.children:
             yield from child.leaves()
+
+    def asked(self) -> Iterator[TreeNode]:
+        """Everything under it that is asked how it is: the leaves, and the
+        branches that answer for themselves too."""
+        if self.node.kind in ASKED_GROUPS and is_group(self.node):
+            yield self.node
+        if not is_group(self.node):
+            yield self.node
+            return
+        for child in self.children:
+            yield from child.asked()
 
 
 def leaf_word(leaves: Sequence[TreeNode]) -> str:
@@ -304,6 +329,7 @@ class NodeTilesPanel(Panel):
         self.loader = ScopeLoader(context, self.scope)
         self._branches: list[Branch] = []
         self._described: dict[int, Tile] = {}
+        self._servers: dict[int, ServerDetail] = {}
         self._requested: set[int] = set()
         self._expanded: set[TilePath] = set()
         self._count_only = False
@@ -348,11 +374,9 @@ class NodeTilesPanel(Panel):
         layout = self.base_layout()
         layout.addLayout(controls)
         layout.addWidget(self.grid, 1)
+        self.header.set_header(self.title, "" if self.path else context.tango_host)
         if self.path:
-            context_line = " ▸ ".join((self.scope.value, *self.path[:-1]))
-        else:
-            context_line = context.tango_host
-        self.header.set_header(self.title, context_line)
+            self.header.set_context(self.breadcrumb(), " ▸ ")
         self.header.chip.setVisible(False)
         self._reload(max_age=STATE_MAX_AGE)
 
@@ -360,7 +384,20 @@ class NodeTilesPanel(Panel):
     def title(self) -> str:
         if self.path:
             return self.path[-1]
+        return self.root_title
+
+    @property
+    def root_title(self) -> str:
         return "Device Overview" if self.scope is Scope.DEVICES else self.scope.value
+
+    def breadcrumb(self) -> list[LinkPart]:
+        """The way down to this branch; each step opens that level as tiles."""
+        steps = [(self.root_title, Target.tiles(self.scope.name, ()))]
+        steps += [
+            (label, Target.tiles(self.scope.name, self.path[: depth + 1]))
+            for depth, label in enumerate(self.path[:-1])
+        ]
+        return [(label, self.open(target)) for label, target in steps]
 
     @property
     def expanded(self) -> frozenset[TilePath]:
@@ -422,6 +459,7 @@ class NodeTilesPanel(Panel):
             return
         self._branches = branches
         self._described = {}
+        self._servers = {}
         self._requested = set()
         leaves = [leaf for branch in branches for leaf in branch.leaves()]
         self._count_only = len(leaves) > MEMBER_LIMIT
@@ -431,13 +469,15 @@ class NodeTilesPanel(Panel):
             elif leaf.kind not in LEAF_WORDS:
                 self._described[id(leaf)] = plain_tile(leaf)
         if self._count_only:
-            leaves = [
-                leaf
+            asked = [
+                node
                 for path in sorted(self._expanded, key=len)
                 if (branch := self.branch(path)) is not None
-                for leaf in branch.leaves()
+                for node in branch.asked()
             ]
-        if not self._request(generation, leaves):
+        else:
+            asked = [node for branch in branches for node in branch.asked()]
+        if not self._request(generation, asked):
             self._render()
 
     # ----------------------------------------------------------- the second pass
@@ -448,7 +488,9 @@ class NodeTilesPanel(Panel):
         waiting = [
             leaf
             for leaf in dict.fromkeys(leaves)
-            if id(leaf) not in self._described and id(leaf) not in self._requested
+            if id(leaf) not in self._described
+            and id(leaf) not in self._servers
+            and id(leaf) not in self._requested
         ]
         if not waiting:
             return False
@@ -475,34 +517,38 @@ class NodeTilesPanel(Panel):
         async def one(leaf: TreeNode) -> None:
             async with self._slots:
                 try:
-                    tile = await self._describe(leaf, max_age)
+                    answer = await self._describe(leaf, max_age)
                 except TangoError as error:
                     self._failed(ErrorReport.from_exception(error))
                     return
-            if tile is not None:
-                self._show_state(generation, leaf, tile)
+            if answer is not None:
+                self._show_state(generation, leaf, answer)
 
         await asyncio.gather(*(one(leaf) for leaf in leaves))
         if generation == self._generation:
             self._render_timer.stop()
             self._render()
 
-    async def _describe(self, leaf: TreeNode, max_age: float) -> Tile | None:
+    async def _describe(self, leaf: TreeNode, max_age: float) -> Tile | ServerDetail | None:
         if isinstance(leaf.payload, DeviceName):
             (snapshot,) = await self.context.inventory.recent_device_snapshots(
                 [leaf.payload], max_age=max_age
             )
             return device_tile(snapshot, leaf.label)
         if isinstance(leaf.payload, ServerName):
-            detail = await Diagnostics(self.context.backend).server_detail(leaf.payload)
-            return server_tile(detail, leaf)
+            return await Diagnostics(self.context.backend).server_detail(leaf.payload)
         return None
 
-    def _show_state(self, generation: int, leaf: TreeNode, tile: Tile) -> None:
+    def _show_state(
+        self, generation: int, leaf: TreeNode, answer: Tile | ServerDetail
+    ) -> None:
         """Record an answer; draw it with the others arriving about now."""
         if generation != self._generation:
             return
-        self._described[id(leaf)] = tile
+        if isinstance(answer, ServerDetail):
+            self._servers[id(leaf)] = answer
+        else:
+            self._described[id(leaf)] = answer
         if not self._render_timer.isActive():
             self._render_timer.start()
 
@@ -537,10 +583,8 @@ class NodeTilesPanel(Panel):
             return
         self._expanded.add(path)
         self._render()
-        if self._count_only:
-            leaves = list(branch.leaves())
-            if len(leaves) <= MEMBER_LIMIT:
-                self._request(self._generation, leaves)
+        if self._count_only and sum(1 for _ in branch.leaves()) <= MEMBER_LIMIT:
+            self._request(self._generation, list(branch.asked()))
 
     # ------------------------------------------------------------------- display
 
@@ -571,7 +615,7 @@ class NodeTilesPanel(Panel):
         unchecked = not any(
             id(leaf) in self._requested or id(leaf) in self._described for leaf in leaf_nodes
         )
-        return group_tile(
+        tile = group_tile(
             node,
             members,
             leaves,
@@ -579,6 +623,11 @@ class NodeTilesPanel(Panel):
             word=leaf_word(leaf_nodes),
             count_only=unchecked,
         )
+        if node.kind in ASKED_GROUPS:
+            return server_group_tile(
+                tile, node, self._servers.get(id(node)), id(node) in self._requested
+            )
+        return tile
 
     def _shown(self, branch: Branch) -> bool:
         return not (self._problems_only and is_settled_fine(self._tile(branch)))

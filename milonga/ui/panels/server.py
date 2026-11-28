@@ -8,10 +8,12 @@ from milonga.core.model import DeviceSnapshot, ServerInfo
 from milonga.core.names import ServerName
 from milonga.core.services.inventory import STATE_MAX_AGE
 from milonga.ui.context import AppContext, Target
+from milonga.ui.menus import MenuEntry, MenuItems
 from milonga.ui.models.tables import ObjectTableModel
 from milonga.ui.panels.base import InfoForm, Panel
 from milonga.ui.panels.columns import device_columns
 from milonga.ui.theme import Tokens
+from milonga.ui.widgets import LinkPart
 
 
 class ServerPanel(Panel):
@@ -27,10 +29,13 @@ class ServerPanel(Panel):
         self.server = ServerName.parse(target.name)
         self.info = InfoForm(tokens, self)
         self.devices = ObjectTableModel(device_columns(), self)
+        self._host = ""
 
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self.info, "Info")
-        self.tabs.addTab(self.make_table(self.devices), "Devices")
+        self.tabs.addTab(
+            self.make_table(self.devices, on_activate=self.open_device), "Devices"
+        )
 
         layout = self.base_layout()
         layout.addWidget(self.tabs, 1)
@@ -50,11 +55,27 @@ class ServerPanel(Panel):
         self.runner.run(self._load_devices(), on_result=self._apply_devices, on_error=self._failed)
         self.runner.run(
             backend.get_server_class_list(self.server),
-            on_result=lambda classes: self.info.set_fields(
-                [("Classes", ", ".join(classes) or "—")]
+            on_result=lambda classes: self.info.set_links(
+                [
+                    (
+                        "Classes",
+                        [(name, self.open(Target.device_class(name))) for name in classes],
+                    )
+                ]
             ),
             on_error=self._failed,
         )
+
+    def open_device(self, snapshot: DeviceSnapshot) -> None:
+        self.context.open_target(Target.device(snapshot.name))
+
+    def header_items(self) -> MenuItems:
+        items: list[MenuEntry | None] = [
+            MenuEntry("Show devices as tiles", self.open(Target.server_devices(self.server))),
+        ]
+        if self._host:
+            items.append(MenuEntry("Open host panel", self.open(Target.host(self._host))))
+        return items
 
     async def _load_devices(self) -> tuple[DeviceSnapshot, ...]:
         devices = await self.context.backend.get_device_list_for_server(self.server)
@@ -65,12 +86,14 @@ class ServerPanel(Panel):
         return await self.context.inventory.recent_device_snapshots(devices, max_age=max_age)
 
     def _apply_info(self, info: ServerInfo) -> None:
-        self.header.set_header(
-            str(self.server), f"{info.host or 'unassigned'} · level {info.level}"
+        self._host = info.host
+        host: LinkPart = (
+            (info.host, self.open(Target.host(info.host))) if info.host else ("unassigned", None)
         )
+        self.header.set_context([host, (f"level {info.level}", None)])
+        self.info.set_links([("Host", [host] if info.host else [])])
         self.info.set_fields(
             [
-                ("Host", info.host or "—"),
                 ("Startup level", str(info.level) if info.level else "not controlled"),
                 ("Controlled", "yes" if info.controlled else "no"),
                 ("Admin device", str(self.server.admin_device)),

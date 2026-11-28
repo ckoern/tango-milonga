@@ -7,6 +7,7 @@ from milonga.core.errors import ErrorReport
 from milonga.core.model import DeviceSnapshot
 from milonga.core.services.inventory import STATE_MAX_AGE
 from milonga.ui.context import AppContext, Target
+from milonga.ui.menus import MenuEntry, MenuItems
 from milonga.ui.models.tables import ObjectTableModel
 from milonga.ui.panels.base import Panel
 from milonga.ui.panels.columns import device_columns
@@ -33,7 +34,13 @@ class ClassPanel(Panel):
 
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self.properties, "Class properties")
-        self.tabs.addTab(self.make_table(self.devices), "Devices")
+        self.tabs.addTab(
+            self.make_table(
+                self.devices,
+                on_activate=lambda row: context.open_target(Target.device(row.name)),
+            ),
+            "Devices",
+        )
 
         layout = self.base_layout()
         layout.addWidget(self.tabs, 1)
@@ -53,6 +60,14 @@ class ClassPanel(Panel):
         max_age = 0.0 if self._loaded else STATE_MAX_AGE
         self._loaded = True
         return await self.context.inventory.recent_device_snapshots(devices, max_age=max_age)
+
+    def header_items(self) -> MenuItems:
+        return [
+            MenuEntry(
+                "Show devices as tiles",
+                self.open(Target.tiles("CLASSES", (self.class_name,))),
+            )
+        ]
 
     def _apply_devices(self, snapshots: tuple[DeviceSnapshot, ...]) -> None:
         self.devices.set_rows(snapshots)

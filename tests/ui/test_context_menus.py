@@ -67,6 +67,7 @@ async def test_a_server_in_the_host_panel_offers_its_process_actions(
         "Read log",
         "Startup level…",
         "Open server panel",
+        "Show devices",
     ]
 
 
@@ -100,7 +101,8 @@ async def test_opening_a_server_from_the_host_panel(
     context.open_target = opened.append
     _index, node = _server_node(host_panel, TANGOTEST)
     entry(host_panel.context_items(node), "Open server panel").action()
-    assert opened == [Target.server(TANGOTEST)]
+    entry(host_panel.context_items(node), "Show devices").action()
+    assert opened == [Target.server(TANGOTEST), Target.server_devices(TANGOTEST)]
 
 
 async def test_a_read_only_session_disables_process_entries(
@@ -271,7 +273,16 @@ async def test_a_host_card_offers_open_and_levels(
     overview.refresh()
     await overview.idle()
     items = overview.card_items(HOST)
-    assert labels(items) == ["Open host panel", "Start all levels", "Stop all levels"]
+    assert labels(items) == [
+        "Open host panel",
+        "Show devices on this host",
+        "Start all levels",
+        "Stop all levels",
+    ]
+    opened: list[Target] = []
+    context.open_target = opened.append
+    entry(items, "Show devices on this host").action()
+    assert opened == [Target.host_devices("Beamline", HOST)]
     unreachable = overview.card_items("id09-vac-01")
     assert not entry(unreachable, "Start all levels").enabled
     await overview.aclose()

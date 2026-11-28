@@ -204,3 +204,58 @@ async def test_factory_picks_the_panel(
     panel = create_panel(context, tokens, target)
     await _ready(panel)
     assert isinstance(panel, expected)
+
+
+# --------------------------------------------------------- where else to look
+
+
+async def test_device_panel_links_to_its_class_server_and_host(
+    context: AppContext, tokens: Tokens
+) -> None:
+    from milonga.ui.menus import labels
+
+    opened: list[Target] = []
+    context.open_target = opened.append
+    panel = DevicePanel(context, tokens, Target.device(DEVICE))
+    await _ready(panel)
+    assert panel.header.context.links() == ["TangoTest", "TangoTest/test", "id09-srv-02"]
+    panel.header.context.follow("TangoTest/test")
+    assert opened[-1] == Target.server(ServerName.parse("TangoTest/test"))
+    panel.info.link_label("Host").follow("id09-srv-02")
+    assert opened[-1] == Target.host("id09-srv-02")
+    panel.info.link_label("Class").follow("TangoTest")
+    assert opened[-1] == Target.device_class("TangoTest")
+    assert labels(panel.header_items()) == [
+        "Open server panel",
+        "Show the server's devices",
+        "Open host panel",
+        "Open class panel",
+    ]
+
+
+async def test_server_panel_links_to_its_host_classes_and_devices(
+    context: AppContext, tokens: Tokens
+) -> None:
+    opened: list[Target] = []
+    context.open_target = opened.append
+    server = ServerName.parse("IcePAP/id09")
+    panel = ServerPanel(context, tokens, Target.server(server))
+    await _ready(panel)
+    assert panel.header.context.links() == ["id09-srv-02"]
+    assert panel.info.link_label("Classes").links() == ["IcePAPController", "IcePAPMotor"]
+    panel.info.link_label("Classes").follow("IcePAPMotor")
+    assert opened[-1] == Target.device_class("IcePAPMotor")
+    panel.open_device(panel.devices.rows[1])
+    assert opened[-1] == Target.device(DeviceName.parse("id09/motor/phi"))
+    panel.header_items()[0].action()  # type: ignore[union-attr]
+    assert opened[-1] == Target.tiles("SERVERS", ("IcePAP", "id09"))
+
+
+async def test_a_device_row_opens_on_double_click(context: AppContext, tokens: Tokens) -> None:
+    opened: list[Target] = []
+    context.open_target = opened.append
+    panel = ClassPanel(context, tokens, Target.device_class("IcePAPMotor"))
+    await _ready(panel)
+    view = panel.tabs.widget(1)
+    view.doubleClicked.emit(panel.devices.index(0, 0))
+    assert opened == [Target.device(DeviceName.parse("id09/motor/phi"))]

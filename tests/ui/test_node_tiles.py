@@ -50,9 +50,12 @@ async def test_a_server_executable_shows_its_instances(
     running = panel.grid.card("test")
     stopped = panel.grid.card("spare")
     assert running is not None and stopped is not None
-    assert running.chip.text() == "RUNNING"
-    assert stopped.chip.text() == "STOPPED"
-    assert running.left.text().startswith("pid ")
+    assert running.chip.text() == "1/1", "a server counts its devices, as any branch"
+    assert running.left.text() == "1 device"
+    assert running.right.text().startswith("pid "), "its own process in the corner"
+    assert "Running since" in running.left.toolTip()
+    assert stopped.left.text() == "empty"
+    assert stopped.right.text() == "stopped"
 
 
 async def test_a_class_shows_its_devices(context: AppContext, tokens: Tokens) -> None:
@@ -99,7 +102,12 @@ async def test_opening_a_member_follows_what_it_holds(
 
 async def test_a_member_menu_offers_both_views(context: AppContext, tokens: Tokens) -> None:
     panel = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
-    assert labels(panel.member_items("id09")) == ["Open panel", "Open tiles", "Refresh"]
+    assert labels(panel.member_items("id09")) == [
+        "Expand",
+        "Open panel",
+        "Open tiles",
+        "Refresh",
+    ]
     devices = await _tiles(context, tokens, Scope.CLASSES, "IcePAPMotor")
     assert labels(devices.member_items("id09/motor/phi")) == ["Open panel", "Refresh"]
 
@@ -584,8 +592,64 @@ async def test_a_killed_server_tile_is_stopped(
     panel = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
     card = panel.grid.card("id09")
     assert card is not None
-    assert card.chip.text() == "STOPPED"
+    assert card.chip.text() == "0/3"
     assert card.right.text() == "stale export"
+
+
+# ------------------------------------------------------------- server tiles
+
+
+async def test_a_server_tile_marks_each_device_and_expands_into_them(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.FAULT
+    panel = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
+    card = panel.grid.card("id09")
+    assert card is not None
+    assert card.chip.text() == "2/3"
+    assert card.strip._marks.count(StateCategory.FAULT) == 1
+    assert card.subtitle.text() == "id09-srv-02 · L2"
+    panel.toggle(("id09",))
+    phi = panel.grid.card(("id09", "id09/motor/phi"))
+    assert phi is not None and phi.chip.text() == "FAULT"
+
+
+async def test_a_running_server_with_a_faulty_device_is_a_problem(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.FAULT
+    panel = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
+    panel.set_problems_only(True)
+    assert set(panel.grid.cards) == {"id09"}
+    assert panel.problem_paths() == [("id09",)]
+
+
+async def test_a_host_shows_its_servers_with_their_devices(
+    context: AppContext, tokens: Tokens
+) -> None:
+    panel = create_panel(context, tokens, Target.host_devices("Beamline", "id09-srv-02"))
+    assert isinstance(panel, NodeTilesPanel)
+    await panel.idle()
+    icepap = panel.grid.card("IcePAP/id09")
+    assert icepap is not None
+    assert icepap.chip.text() == "3/3"
+    assert icepap.right.text().startswith("pid ")
+    assert "servers" in panel.summary.text() and "devices" in panel.summary.text()
+
+
+async def test_a_servers_devices_open_from_its_name(context: AppContext, tokens: Tokens) -> None:
+    from milonga.core.names import ServerName
+
+    panel = create_panel(
+        context, tokens, Target.server_devices(ServerName.parse("IcePAP/id09"))
+    )
+    assert isinstance(panel, NodeTilesPanel)
+    await panel.idle()
+    assert set(panel.grid.cards) == {"id09/icepap/ctrl", "id09/motor/phi", "id09/motor/theta"}
 
 
 async def test_the_summary_gets_the_room_beside_the_controls(
@@ -596,3 +660,19 @@ async def test_the_summary_gets_the_room_beside_the_controls(
     panel.resize(1000, 600)
     panel.show()
     qtbot.waitUntil(lambda: panel.summary.width() > 300)
+
+
+async def test_the_path_above_a_branch_leads_back_up(context: AppContext, tokens: Tokens) -> None:
+    opened: list[Target] = []
+    context.open_target = opened.append
+    panel = await _tiles(context, tokens, Scope.DEVICES, "id09", "motor")
+    assert panel.header.context.plain() == "Device Overview ▸ id09"
+    panel.header.context.follow("id09")
+    assert opened[-1] == Target.tiles("DEVICES", ("id09",))
+    panel.header.context.follow("Device Overview")
+    assert opened[-1] == Target.device_overview()
+
+    servers = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
+    assert servers.header.context.links() == ["Servers"]
+    overview = await _overview(context, tokens)
+    assert overview.header.context.links() == [], "the top has nowhere further up"

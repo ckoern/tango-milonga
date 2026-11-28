@@ -132,6 +132,14 @@ _EVENT_TYPES: dict[EventType, Any] = {
 # --------------------------------------------------------------------- conversion
 
 
+NO_HOST = "nada"
+"""What the database stores as the host of a device that never ran."""
+
+
+def _host_name(host: str) -> str:
+    return "" if host == NO_HOST else host
+
+
 def convert_error(error: tango.DevFailed, operation: str, target: str) -> TangoError:
     """A ``DevFailed`` becomes the matching error class with its whole stack."""
     frames = tuple(_frame(item) for item in error.args if hasattr(item, "reason"))
@@ -660,7 +668,7 @@ class PyTangoBackend:
             "get_device_info", lambda db: db.get_device_info(str(device)), str(device)
         )
         alias = await self.get_alias_from_device(device)
-        host = str(info.host or "")
+        host = _host_name(str(info.host or ""))
         self._hosts[device] = host
         return DeviceInfo(
             name=device,

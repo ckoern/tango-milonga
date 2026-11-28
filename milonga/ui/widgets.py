@@ -1,7 +1,11 @@
 """Small shared widgets: state chips, section headings, error banners."""
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPaintEvent
+import html
+from collections.abc import Callable, Sequence
+from typing import TypeAlias
+
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QContextMenuEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -82,6 +86,72 @@ class ElidedLabel(QLabel):
         painter.end()
 
 
+LinkPart: TypeAlias = tuple[str, Callable[[], None] | None]
+"""A piece of text, and what clicking it does; ``None`` leaves it plain."""
+
+
+class LinkLabel(QLabel):
+    """Text whose parts can be clicked, such as ``class · server · host``.
+
+    Links take the accent colour of the current theme, and follow it when the
+    theme changes."""
+
+    def __init__(
+        self, tokens: Tokens, separator: str = " · ", parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._tokens = tokens
+        self._separator = separator
+        self._parts: list[LinkPart] = []
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.linkActivated.connect(self._follow)
+
+    def set_parts(self, parts: Sequence[LinkPart]) -> None:
+        self._parts = list(parts)
+        self._render()
+
+    def set_plain(self, text: str) -> None:
+        self.set_parts([(text, None)] if text else [])
+
+    def plain(self) -> str:
+        """The text as read, without the markup."""
+        return self._separator.join(text for text, _ in self._parts)
+
+    def links(self) -> list[str]:
+        """The parts that can be clicked."""
+        return [text for text, action in self._parts if action is not None]
+
+    def follow(self, text: str) -> None:
+        """Click the part reading ``text``."""
+        for part, action in self._parts:
+            if part == text and action is not None:
+                action()
+                return
+        raise KeyError(text)
+
+    def _follow(self, href: str) -> None:
+        _text, action = self._parts[int(href)]
+        if action is not None:
+            action()
+
+    def _render(self) -> None:
+        colour = self._tokens.accent
+        pieces = [
+            html.escape(text)
+            if action is None
+            else f'<a href="{index}" style="color: {colour}; text-decoration: none;">'
+            f"{html.escape(text)}</a>"
+            for index, (text, action) in enumerate(self._parts)
+        ]
+        self.setText(html.escape(self._separator).join(pieces))
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.PaletteChange):
+            self._render()
+
+
 class SectionLabel(QLabel):
     def __init__(self, text: str, tokens: Tokens, parent: QWidget | None = None) -> None:
         super().__init__(text.upper(), parent)
@@ -120,7 +190,12 @@ class ErrorBanner(QFrame):
 
 
 class HeaderBar(QWidget):
-    """Panel title: a monospace object name, a chip, and dimmed context."""
+    """Panel title: a monospace object name, a chip, and dimmed context.
+
+    The context can link to what the object belongs to; a right click asks
+    the panel what it offers."""
+
+    menuRequested = Signal(QPoint)
 
     def __init__(self, tokens: Tokens, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -131,7 +206,7 @@ class HeaderBar(QWidget):
         font.setBold(True)
         self.name.setFont(font)
         self.chip = StateChip(tokens, self)
-        self.context = QLabel(self)
+        self.context = LinkLabel(tokens, parent=self)
         set_role(self.context, "role", "muted")
         self.context.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -144,7 +219,14 @@ class HeaderBar(QWidget):
 
     def set_header(self, name: str, context: str = "") -> None:
         self.name.setText(name)
-        self.context.setText(context)
+        self.context.set_plain(context)
+
+    def set_context(self, parts: Sequence[LinkPart], separator: str = " · ") -> None:
+        self.context._separator = separator
+        self.context.set_parts(parts)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        self.menuRequested.emit(event.pos())
 
 
 class WriteBar(QWidget):

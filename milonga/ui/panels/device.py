@@ -39,6 +39,7 @@ from milonga.core.errors import ErrorReport
 from milonga.core.model import (
     AttributeSpec,
     CommandSpec,
+    DeviceInfo,
     DeviceSnapshot,
     DeviceVersionInfo,
     PollingEntry,
@@ -56,7 +57,7 @@ from milonga.ui.panels.columns import attribute_columns, command_columns, pollin
 from milonga.ui.plots import ImageView, SpectrumView
 from milonga.ui.property_editor import PropertyEditor
 from milonga.ui.theme import Tokens, device_state_category, set_role
-from milonga.ui.widgets import CommandBar, WriteBar
+from milonga.ui.widgets import CommandBar, LinkPart, WriteBar
 from milonga.ui.wizards import PollingDialog
 from milonga.ui.write import WriteAction
 
@@ -93,6 +94,7 @@ class DevicePanel(Panel):
         self._selected_array: AttributeRef | None = None
         self._live_enabled = False
         self._exported = False
+        self._info: DeviceInfo | None = None
         # Plot scenes are expensive; a device panel that never shows an array
         # never builds one.
         self.spectrum: SpectrumView | None = None
@@ -432,18 +434,21 @@ class DevicePanel(Panel):
         chip, category = device_status(snapshot)
         self.header.chip.set_state(chip, category)
         self.header.chip.setToolTip(device_explanation(snapshot))
-        self.header.set_header(str(self.device), f"{info.class_name} · {info.server}")
+        self._info = info
+        self.header.set_header(str(self.device))
+        self.header.set_context(self._belongs_to(info))
         if stale:
             exported = "in the database only: its server is not running"
             pid = f"— (was {info.pid})" if info.pid else "—"
         else:
             exported = "yes" if info.exported else "no"
             pid = str(info.pid or "—")
+        class_link, server_link, *host_link = self._belongs_to(info)
+        self.info.set_links(
+            [("Class", [class_link]), ("Server", [server_link]), ("Host", host_link)]
+        )
         self.info.set_fields(
             [
-                ("Class", info.class_name),
-                ("Server", str(info.server)),
-                ("Host", info.host or "—"),
                 ("Exported", exported),
                 ("PID", pid),
                 ("Alias", info.alias or "—"),
@@ -462,6 +467,34 @@ class DevicePanel(Panel):
             self.commands.set_rows([])
             self.polling.set_rows([])
             self._update_summary()
+
+    def _belongs_to(self, info: DeviceInfo) -> list[LinkPart]:
+        """Class, server and host, each opening its own panel."""
+        parts: list[LinkPart] = [
+            (info.class_name, self.open(Target.device_class(info.class_name))),
+            (str(info.server), self.open(Target.server(info.server))),
+        ]
+        if info.host:
+            parts.append((info.host, self.open(Target.host(info.host))))
+        return parts
+
+    def header_items(self) -> MenuItems:
+        info = self._info
+        if info is None:
+            return []
+        items: list[MenuEntry | None] = [
+            MenuEntry("Open server panel", self.open(Target.server(info.server))),
+            MenuEntry(
+                "Show the server's devices",
+                self.open(Target.server_devices(info.server)),
+            ),
+        ]
+        if info.host:
+            items.append(MenuEntry("Open host panel", self.open(Target.host(info.host))))
+        items.append(
+            MenuEntry("Open class panel", self.open(Target.device_class(info.class_name)))
+        )
+        return items
 
     def _load_device_interface(self) -> None:
         backend = self.context.backend
