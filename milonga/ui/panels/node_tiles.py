@@ -19,7 +19,16 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QWidget,
+)
 
 from milonga.core.enums import StateCategory
 from milonga.core.errors import ErrorReport, ObjectNotFound
@@ -29,7 +38,7 @@ from milonga.core.services.diagnostics import Diagnostics, ServerDetail, format_
 from milonga.core.services.inventory import STATE_MAX_AGE
 from milonga.core.tasks import gather_limited
 from milonga.ui.context import AppContext, Target
-from milonga.ui.menus import SEPARATOR, MenuEntry, MenuItems, popup
+from milonga.ui.menus import SEPARATOR, MenuEntry, MenuItems, fill_menu, popup
 from milonga.ui.models.tree import NodeKind, TreeNode
 from milonga.ui.navigator import Scope, ScopeLoader, target_of
 from milonga.ui.panels.base import Panel
@@ -55,6 +64,36 @@ CHUNK = 32
 """Leaves asked per round; each round updates the tiles once."""
 
 PENDING = "…"
+
+CARD_LIMIT = 1000
+"""Expanding a level everywhere stops short of more cards than this: past it,
+the view is no longer something to look at."""
+
+PROBLEMS = frozenset(
+    {
+        StateCategory.FAULT,
+        StateCategory.WARNING,
+        StateCategory.UNKNOWN,
+        StateCategory.INACTIVE,
+    }
+)
+"""What "problems only" keeps. A moving motor is busy, not a problem; a device
+that is not exported is, as is one that does not answer."""
+
+
+def is_problem(tile: Tile) -> bool:
+    return tile.category in PROBLEMS
+
+
+def is_settled_fine(tile: Tile) -> bool:
+    """Known, and nothing wrong under it: what "problems only" hides.
+
+    Tiles still waiting for states, and branches nobody checked, stay."""
+    return (
+        tile.chip != PENDING
+        and tile.category is not None
+        and tile.category not in PROBLEMS
+    )
 
 LEAF_WORDS: dict[NodeKind, str] = {
     NodeKind.DEVICE: "device",
@@ -250,14 +289,31 @@ class NodeTilesPanel(Panel):
         self._generation = 0
         self._max_age = STATE_MAX_AGE
         self._states: list[asyncio.Task[None]] = []
+        self._memo: dict[int, Tile] = {}
+        self._problems_only = False
 
         self.summary = QLabel(self)
+        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.refresh_button = QPushButton("Refresh", self)
         self.refresh_button.clicked.connect(self.refresh)
         controls = QHBoxLayout()
         controls.setContentsMargins(0, 0, 0, 0)
+        self.problems_box = QCheckBox("Problems only", self)
+        self.problems_box.setToolTip("Hide what is known to be fine, at every depth")
+        self.problems_box.toggled.connect(self.set_problems_only)
+        self.expand_button = QToolButton(self)
+        self.expand_button.setText("Expand")
+        self.expand_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.expand_menu = QMenu(self.expand_button)
+        self.expand_menu.aboutToShow.connect(
+            lambda: fill_menu(self.expand_menu, self.expand_items())
+        )
+        self.expand_button.setMenu(self.expand_menu)
+
         controls.addWidget(self.summary)
         controls.addStretch(1)
+        controls.addWidget(self.problems_box)
+        controls.addWidget(self.expand_button)
         controls.addWidget(self.refresh_button)
 
         self.grid = TileTree(tokens, self)
@@ -465,6 +521,13 @@ class NodeTilesPanel(Panel):
         return pending_tile(node, PENDING if id(node) in self._requested else "")
 
     def _tile(self, branch: Branch) -> Tile:
+        """What a branch shows, worked out once per render."""
+        tile = self._memo.get(id(branch.node))
+        if tile is None:
+            tile = self._memo[id(branch.node)] = self._work_out(branch)
+        return tile
+
+    def _work_out(self, branch: Branch) -> Tile:
         node = branch.node
         if not is_group(node):
             return self._leaf_tile(node)
@@ -487,24 +550,119 @@ class NodeTilesPanel(Panel):
             count_only=unchecked,
         )
 
+    def _shown(self, branch: Branch) -> bool:
+        return not (self._problems_only and is_settled_fine(self._tile(branch)))
+
     def _view(self, branch: Branch, path: TilePath) -> TileNode:
         expandable = self.can_expand(path)
         tile = replace(self._tile(branch), expandable=expandable)
         if not (expandable and path in self._expanded):
             return TileNode(tile)
-        return TileNode(
-            tile,
-            expanded=True,
-            children=tuple(
-                self._view(child, (*path, child.node.label)) for child in branch.children
-            ),
+        return TileNode(tile, expanded=True, children=self._views(branch.children, path))
+
+    def _views(self, branches: Sequence[Branch], path: TilePath = ()) -> tuple[TileNode, ...]:
+        return tuple(
+            self._view(branch, (*path, branch.node.label))
+            for branch in branches
+            if self._shown(branch)
         )
 
     def _render(self) -> None:
-        self.grid.set_nodes(
-            [self._view(branch, (branch.node.label,)) for branch in self._branches]
-        )
+        self._memo.clear()
+        self.grid.set_nodes(self._views(self._branches))
         self._update_summary()
+
+    # ----------------------------------------------------- expanding many at once
+
+    def set_problems_only(self, on: bool) -> None:
+        """Hide every tile known to be fine, at every depth."""
+        if self.problems_box.isChecked() != on:
+            self.problems_box.setChecked(on)
+            return
+        self._problems_only = on
+        self._render()
+
+    @property
+    def problems_only(self) -> bool:
+        return self._problems_only
+
+    def _walk_shown(
+        self, branches: Sequence[Branch], path: TilePath = ()
+    ) -> Iterator[tuple[TilePath, Branch]]:
+        """Every branch on screen: shown, under nothing folded."""
+        for branch in branches:
+            if not self._shown(branch):
+                continue
+            here = (*path, branch.node.label)
+            yield here, branch
+            if here in self._expanded:
+                yield from self._walk_shown(branch.children, here)
+
+    def next_level(self) -> list[TilePath]:
+        """The shallowest branches on screen that are not open yet."""
+        candidates = [
+            path
+            for path, _branch in self._walk_shown(self._branches)
+            if path not in self._expanded and self.can_expand(path)
+        ]
+        if not candidates:
+            return []
+        depth = min(len(path) for path in candidates)
+        return [path for path in candidates if len(path) == depth]
+
+    def _cards_after(self, paths: Sequence[TilePath]) -> int:
+        on_screen = sum(1 for _ in self._walk_shown(self._branches))
+        added = 0
+        for path in paths:
+            branch = self.branch(path)
+            if branch is not None:
+                added += sum(1 for child in branch.children if self._shown(child))
+        return on_screen + added
+
+    def expand_level(self) -> None:
+        paths = self.next_level()
+        if not paths or self._cards_after(paths) > CARD_LIMIT:
+            return
+        for path in paths:
+            self.toggle(path)
+
+    def problem_paths(self) -> list[TilePath]:
+        """Every branch on the way down to a problem, and nothing else."""
+        self._memo.clear()
+        found: list[TilePath] = []
+
+        def visit(branches: Sequence[Branch], path: TilePath) -> None:
+            for branch in branches:
+                here = (*path, branch.node.label)
+                if self.can_expand(here) and is_problem(self._tile(branch)):
+                    found.append(here)
+                    visit(branch.children, here)
+
+        visit(self._branches, ())
+        return found
+
+    def expand_problems(self) -> None:
+        self._expanded = set(self.problem_paths())
+        self._render()
+
+    def collapse_all(self) -> None:
+        self._expanded.clear()
+        self._render()
+
+    def expand_items(self) -> MenuItems:
+        self._memo.clear()
+        level = self.next_level()
+        too_many = bool(level) and self._cards_after(level) > CARD_LIMIT
+        return [
+            MenuEntry(
+                "Expand one more level (too many tiles)" if too_many else "Expand one more level",
+                self.expand_level,
+                bool(level) and not too_many,
+            ),
+            MenuEntry("Expand problems", self.expand_problems, bool(self.problem_paths())),
+            SEPARATOR,
+            MenuEntry("Collapse all", self.collapse_all, bool(self._expanded)),
+        ]
 
     def _update_summary(self) -> None:
         children = [branch.node for branch in self._branches]
@@ -528,7 +686,15 @@ class NodeTilesPanel(Panel):
             parts.append(f"checking {waiting}…")
         if self._count_only:
             parts.append("too many to check at once: expand a branch for its states")
-        self.summary.setText("   ·   ".join(parts) or "nothing")
+        if self._problems_only:
+            hidden = sum(1 for branch in self._branches if not self._shown(branch))
+            if hidden == len(self._branches) and hidden:
+                parts.append("no problems")
+            elif hidden:
+                parts.append(f"{hidden} fine, hidden")
+        text = "   ·   ".join(parts) or "nothing"
+        self.summary.setText(text)
+        self.summary.setToolTip(text)
 
     # -------------------------------------------------------------------- opening
 

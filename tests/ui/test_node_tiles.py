@@ -6,7 +6,7 @@ from milonga.core.backend.fake import FakeBackend
 from milonga.core.enums import StateCategory
 from milonga.core.names import DeviceName
 from milonga.ui.context import AppContext, Target, TargetKind
-from milonga.ui.menus import labels
+from milonga.ui.menus import entry, labels
 from milonga.ui.navigator import Scope
 from milonga.ui.panels import create_panel
 from milonga.ui.panels.node_tiles import NodeTilesPanel
@@ -373,3 +373,113 @@ async def test_expanding_in_a_large_view_checks_only_that_branch(
     panel.toggle(("id09",))
     await panel.idle()
     assert backend.call_log.count("get_device_state") == 3, "six devices are too many"
+
+
+# ------------------------------------------------------- expanding many at once
+
+
+async def _faulty_overview(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> NodeTilesPanel:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.FAULT
+    return await _overview(context, tokens)
+
+
+async def test_expanding_a_level_opens_the_shallowest_closed_branches(
+    context: AppContext, tokens: Tokens
+) -> None:
+    panel = await _overview(context, tokens)
+    panel.expand_level()
+    assert panel.expanded == {("id09",), ("sys",), ("tango",)}
+    panel.expand_level()
+    assert ("id09", "motor") in panel.expanded
+    assert ("sys", "tg_test") in panel.expanded
+    panel.expand_level()
+    assert labels(panel.expand_items())[0] == "Expand one more level"
+    assert not entry(panel.expand_items(), "Expand one more level").enabled, "devices are leaves"
+
+
+async def test_expanding_a_level_stops_short_of_too_many_cards(
+    context: AppContext, tokens: Tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.ui.panels import node_tiles
+
+    monkeypatch.setattr(node_tiles, "CARD_LIMIT", 5)
+    panel = await _overview(context, tokens)
+    item = panel.expand_items()[0]
+    assert item is not None
+    assert item.label == "Expand one more level (too many tiles)"
+    assert not item.enabled
+    panel.expand_level()
+    assert panel.expanded == frozenset()
+
+
+async def test_expanding_problems_opens_the_way_to_them_only(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    panel = await _faulty_overview(context, tokens, backend)
+    panel.toggle(("sys",))
+    panel.expand_problems()
+    assert panel.expanded == {
+        ("id09",),
+        ("id09", "motor"),
+        ("id09", "vac"),
+        ("tango",),
+        ("tango", "admin"),
+    }, "the fault, the unexported gauge and the Starter that does not answer"
+    phi = panel.grid.card(("id09", "motor", "phi"))
+    assert phi is not None and phi.chip.text() == "FAULT"
+
+
+async def test_collapse_all_folds_everything(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    panel = await _faulty_overview(context, tokens, backend)
+    assert not entry(panel.expand_items(), "Collapse all").enabled
+    panel.expand_problems()
+    assert entry(panel.expand_items(), "Collapse all").enabled
+    panel.collapse_all()
+    assert panel.expanded == frozenset()
+    assert set(panel.grid.cards) == {"id09", "sys", "tango"}
+
+
+async def test_problems_only_hides_what_is_fine_at_every_depth(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    panel = await _faulty_overview(context, tokens, backend)
+    panel.toggle(("id09",))
+    panel.problems_box.setChecked(True)
+    assert panel.problems_only
+    assert set(panel.grid.cards) == {"tango"}, "sys is all fine; id09 is open"
+    section = panel.grid.section(("id09",))
+    assert section is not None
+    assert set(section.level.flow.cards) == {"motor", "vac"}
+    assert "1 fine, hidden" in panel.summary.text()
+
+    panel.problems_box.setChecked(False)
+    assert set(panel.grid.cards) == {"sys", "tango"}
+
+
+async def test_problems_only_keeps_what_is_still_being_checked(
+    context: AppContext, tokens: Tokens, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.ui.panels import node_tiles
+
+    monkeypatch.setattr(node_tiles, "MEMBER_LIMIT", 3)
+    panel = await _overview(context, tokens)
+    panel.set_problems_only(True)
+    assert panel.problems_box.isChecked()
+    assert set(panel.grid.cards) == {"id09", "sys", "tango"}, "nothing checked, nothing hidden"
+    panel.toggle(("sys",))
+    await panel.idle()
+    assert panel.grid.section(("sys",)) is None, "sys turned out fine"
+
+
+async def test_a_view_without_problems_says_so(context: AppContext, tokens: Tokens) -> None:
+    panel = await _tiles(context, tokens, Scope.DEVICES, "sys")
+    panel.set_problems_only(True)
+    assert panel.grid.cards == {}
+    assert "no problems" in panel.summary.text()
+    assert not entry(panel.expand_items(), "Expand problems").enabled
