@@ -20,7 +20,7 @@ Milestones 0 to 6 of the plan in the design concept are implemented, and the
 application runs against a real Tango control system through PyTango — or
 against an in-memory demo system with `--demo`.
 
-![System overview](docs/screenshot-overview.png)
+![Host overview](docs/screenshot-overview.png)
 
 ![Host panel with startup levels and the Starter log](docs/screenshot-host.png)
 
@@ -77,7 +77,7 @@ milonga --demo                            # in-memory demo system, no Tango need
 milonga --theme light --scope hosts sys/tg_test/1
 ```
 
-Keys: `Ctrl+1` system overview, `Ctrl+K` search, `Ctrl+N` create, `F5` refresh.
+Keys: `Ctrl+1` host overview, `Ctrl+2` device overview, `Ctrl+K` search, `Ctrl+N` create, `F5` refresh.
 
 Right-click a tab to move that panel into a window of its own — two device
 panels side by side, for instance — and "Move back into tabs" to return it.

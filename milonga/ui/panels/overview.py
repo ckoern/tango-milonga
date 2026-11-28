@@ -1,4 +1,4 @@
-"""System overview: every controlled host at a glance.
+"""Host overview: every controlled host at a glance.
 
 One tile per host; the strip under the name is one tick per controlled
 server, so a mixed host is visible before reading a single number.
@@ -92,13 +92,13 @@ class OverviewPanel(Panel):
         layout = self.base_layout()
         layout.addLayout(controls)
         layout.addWidget(self.grid, 1)
-        self.header.set_header("System", context.tango_host)
+        self.header.set_header("Host Overview", context.tango_host)
         self.header.chip.setVisible(False)
         self._update_summary()
 
     @property
     def title(self) -> str:
-        return "System"
+        return "Host Overview"
 
     @property
     def cards(self) -> dict[str, object]:
@@ -159,6 +159,7 @@ class OverviewPanel(Panel):
         writable = self.process.enabled and snapshot is not None and snapshot.error is None
         items: list[MenuEntry | None] = [
             MenuEntry("Open host panel", lambda: self._open_host(host)),
+            MenuEntry("Show devices on this host", lambda: self._show_devices(host)),
         ]
         if snapshot is not None:
             items += [
@@ -176,5 +177,11 @@ class OverviewPanel(Panel):
     def _open_host(self, host: str) -> None:
         self.context.open_target(Target.host(host))
 
+    def _show_devices(self, host: str) -> None:
+        """Its servers as tiles, each opening into its devices — found where
+        the Hosts tree has it, under its group."""
+        group = self.context.groups.group_of(host)
+        self.context.open_target(Target.host_devices(group, host))
+
     def _failed(self, report: ErrorReport) -> None:
-        self.banner.show_error(report, "system")
+        self.banner.show_error(report, "host overview")

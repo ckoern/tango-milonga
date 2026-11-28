@@ -49,9 +49,40 @@ async def test_device_panel_of_a_stopped_server_stays_readable(
     backend.stop_server("TangoTest/test")
     panel = DevicePanel(context, tokens, Target.device(DEVICE))
     await _ready(panel)
-    assert panel.header.chip.text() == "NOT EXPORTED"
+    assert panel.header.chip.text() == "NOT RUNNING"
+    assert panel.info._values["Exported"].text() == "no"
     assert panel.values.rowCount() == 0
     assert panel.banner.isVisibleTo(panel) is False
+
+
+async def test_device_panel_of_a_killed_server_is_not_running(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    pid = backend.devices[DEVICE].pid
+    backend.stop_server("TangoTest/test", hard=True)
+    panel = DevicePanel(context, tokens, Target.device(DEVICE))
+    await _ready(panel)
+    assert panel.header.chip.text() == "NOT RUNNING"
+    assert "without unexporting" in panel.header.chip.toolTip()
+    assert panel.values.rowCount() == 0
+    assert panel.banner.isVisibleTo(panel) is False, "a stopped device is not an error"
+    assert "not running" in panel.info._values["Exported"].text()
+    assert panel.info._values["PID"].text() == f"— (was {pid})"
+
+
+async def test_device_panel_tells_no_answer_from_unknown(
+    context: AppContext, tokens: Tokens, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.core.errors import RequestTimeout
+
+    async def hung(device: DeviceName) -> None:
+        raise RequestTimeout(f"{device} timed out")
+
+    monkeypatch.setattr(backend, "get_device_state", hung)
+    panel = DevicePanel(context, tokens, Target.device(DEVICE))
+    await _ready(panel)
+    assert panel.header.chip.text() == "NO ANSWER"
+    assert panel.banner.isVisibleTo(panel) is True
 
 
 async def test_device_panel_reports_a_missing_device(
@@ -78,6 +109,44 @@ async def test_server_panel_shows_a_stopped_server(
     panel = ServerPanel(context, tokens, Target.server(ServerName.parse("IcePAP/id09")))
     await _ready(panel)
     assert panel.header.chip.text() == "STOPPED"
+
+
+async def test_server_panel_of_a_killed_server_is_stopped(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    backend.stop_server("IcePAP/id09", hard=True)
+    panel = ServerPanel(context, tokens, Target.server(ServerName.parse("IcePAP/id09")))
+    await _ready(panel)
+    assert panel.header.chip.text() == "STOPPED"
+    assert "stale export" in panel.info._values["PID"].text()
+
+
+async def test_server_panel_lists_whether_its_devices_run(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.MOVING
+    backend.stop_server("IcePAP/id09", hard=True)
+    panel = ServerPanel(context, tokens, Target.server(ServerName.parse("IcePAP/id09")))
+    await _ready(panel)
+    titles = [column.title for column in panel.devices.columns]
+    assert titles == ["Device", "Class", "State", "Note", "Alias"]
+    state, note = titles.index("State"), titles.index("Note")
+    cells = {
+        panel.devices.index(row, 0).data(): (
+            panel.devices.index(row, state).data(),
+            panel.devices.index(row, note).data(),
+        )
+        for row in range(panel.devices.rowCount())
+    }
+    assert cells["id09/motor/phi"] == ("NOT RUNNING", "stale export")
+
+    backend.start_server("IcePAP/id09")
+    panel.refresh()
+    await _ready(panel)
+    rows = [panel.devices.index(row, state).data() for row in range(panel.devices.rowCount())]
+    assert rows == ["ON"] * 3, "a refresh asks the devices again"
 
 
 async def test_class_panel_shows_class_properties_and_instances(
@@ -135,3 +204,58 @@ async def test_factory_picks_the_panel(
     panel = create_panel(context, tokens, target)
     await _ready(panel)
     assert isinstance(panel, expected)
+
+
+# --------------------------------------------------------- where else to look
+
+
+async def test_device_panel_links_to_its_class_server_and_host(
+    context: AppContext, tokens: Tokens
+) -> None:
+    from milonga.ui.menus import labels
+
+    opened: list[Target] = []
+    context.open_target = opened.append
+    panel = DevicePanel(context, tokens, Target.device(DEVICE))
+    await _ready(panel)
+    assert panel.header.context.links() == ["TangoTest", "TangoTest/test", "id09-srv-02"]
+    panel.header.context.follow("TangoTest/test")
+    assert opened[-1] == Target.server(ServerName.parse("TangoTest/test"))
+    panel.info.link_label("Host").follow("id09-srv-02")
+    assert opened[-1] == Target.host("id09-srv-02")
+    panel.info.link_label("Class").follow("TangoTest")
+    assert opened[-1] == Target.device_class("TangoTest")
+    assert labels(panel.header_items()) == [
+        "Open server panel",
+        "Show the server's devices",
+        "Open host panel",
+        "Open class panel",
+    ]
+
+
+async def test_server_panel_links_to_its_host_classes_and_devices(
+    context: AppContext, tokens: Tokens
+) -> None:
+    opened: list[Target] = []
+    context.open_target = opened.append
+    server = ServerName.parse("IcePAP/id09")
+    panel = ServerPanel(context, tokens, Target.server(server))
+    await _ready(panel)
+    assert panel.header.context.links() == ["id09-srv-02"]
+    assert panel.info.link_label("Classes").links() == ["IcePAPController", "IcePAPMotor"]
+    panel.info.link_label("Classes").follow("IcePAPMotor")
+    assert opened[-1] == Target.device_class("IcePAPMotor")
+    panel.open_device(panel.devices.rows[1])
+    assert opened[-1] == Target.device(DeviceName.parse("id09/motor/phi"))
+    panel.header_items()[0].action()  # type: ignore[union-attr]
+    assert opened[-1] == Target.tiles("SERVERS", ("IcePAP", "id09"))
+
+
+async def test_a_device_row_opens_on_double_click(context: AppContext, tokens: Tokens) -> None:
+    opened: list[Target] = []
+    context.open_target = opened.append
+    panel = ClassPanel(context, tokens, Target.device_class("IcePAPMotor"))
+    await _ready(panel)
+    view = panel.tabs.widget(1)
+    view.doubleClicked.emit(panel.devices.index(0, 0))
+    assert opened == [Target.device(DeviceName.parse("id09/motor/phi"))]

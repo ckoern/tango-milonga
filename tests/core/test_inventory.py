@@ -1,7 +1,10 @@
+import pytest
+
 from milonga.core.backend.fake import FakeBackend
-from milonga.core.enums import TangoState
+from milonga.core.enums import DeviceAvailability, TangoState
+from milonga.core.errors import RequestTimeout
 from milonga.core.names import DeviceName, ServerName
-from milonga.core.services.inventory import Inventory
+from milonga.core.services.inventory import STATE_MAX_AGE, Inventory
 
 DEVICE = DeviceName.parse("sys/tg_test/1")
 MOTOR = DeviceName.parse("id09/motor/phi")
@@ -54,3 +57,72 @@ async def test_resolve_accepts_names_and_aliases(backend: FakeBackend) -> None:
     assert await inventory.resolve("id09/motor/phi") == MOTOR
     assert await inventory.resolve("phi") == MOTOR
     assert await inventory.resolve("nothing") is None
+
+
+async def test_recent_states_are_reused_until_they_age(backend: FakeBackend) -> None:
+    now = [100.0]
+    inventory = Inventory(backend, clock=lambda: now[0])
+    device = DeviceName.parse("sys/tg_test/1")
+
+    await inventory.recent_device_snapshots([device])
+    await inventory.recent_device_snapshots([device])
+    assert backend.call_log.count("get_device_state") == 1
+
+    now[0] += STATE_MAX_AGE
+    await inventory.recent_device_snapshots([device])
+    assert backend.call_log.count("get_device_state") == 2
+
+    await inventory.recent_device_snapshots([device], max_age=0)
+    assert backend.call_log.count("get_device_state") == 3
+
+
+async def test_unexported_devices_are_not_asked_for_their_state(backend: FakeBackend) -> None:
+    inventory = Inventory(backend)
+    (snapshot,) = await inventory.recent_device_snapshots([DeviceName.parse("id09/vac/gauge-1")])
+    assert not snapshot.info.exported
+    assert "get_device_state" not in backend.call_log
+
+
+# ------------------------------------------------------- running or not, truly
+
+
+async def test_a_device_that_answers_is_running(backend: FakeBackend) -> None:
+    snapshot = await Inventory(backend).device_snapshot(DEVICE)
+    assert snapshot.availability is DeviceAvailability.RUNNING
+    assert snapshot.running
+
+
+async def test_a_cleanly_stopped_device_is_not_exported(backend: FakeBackend) -> None:
+    backend.stop_server("TangoTest/test")
+    snapshot = await Inventory(backend).device_snapshot(DEVICE)
+    assert snapshot.availability is DeviceAvailability.NOT_EXPORTED
+    assert "get_device_state" not in backend.call_log
+
+
+async def test_a_killed_server_leaves_a_stale_export(backend: FakeBackend) -> None:
+    pid = backend.devices[DEVICE].pid
+    backend.stop_server("TangoTest/test", hard=True)
+    snapshot = await Inventory(backend).device_snapshot(DEVICE)
+    assert snapshot.info.exported, "the database still says so"
+    assert snapshot.info.pid == pid
+    assert snapshot.availability is DeviceAvailability.NOT_RUNNING
+    assert not snapshot.running
+
+
+async def test_a_device_that_times_out_gives_no_answer(
+    backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hung(device: DeviceName) -> None:
+        raise RequestTimeout(f"{device} timed out")
+
+    monkeypatch.setattr(backend, "get_device_state", hung)
+    snapshot = await Inventory(backend).device_snapshot(DEVICE)
+    assert snapshot.availability is DeviceAvailability.NO_ANSWER
+    assert snapshot.error is not None
+
+
+async def test_unknown_is_a_state_a_running_device_reports(backend: FakeBackend) -> None:
+    backend.devices[DEVICE].state = TangoState.UNKNOWN
+    snapshot = await Inventory(backend).device_snapshot(DEVICE)
+    assert snapshot.running
+    assert snapshot.state.state is TangoState.UNKNOWN

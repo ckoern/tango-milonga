@@ -21,7 +21,12 @@ MenuItems: TypeAlias = Sequence[MenuEntry | None]
 
 
 def build_menu(parent: QWidget, items: MenuItems) -> QMenu:
-    menu = QMenu(parent)
+    return fill_menu(QMenu(parent), items)
+
+
+def fill_menu(menu: QMenu, items: MenuItems) -> QMenu:
+    """Replace what a menu offers, for menus worked out as they open."""
+    menu.clear()
     for item in items:
         if item is None:
             menu.addSeparator()

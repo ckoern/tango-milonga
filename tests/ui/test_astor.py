@@ -31,7 +31,7 @@ def refuse_dialogs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def overview(context: AppContext, tokens: Tokens) -> OverviewPanel:
-    panel = OverviewPanel(context, tokens, Target.system())
+    panel = OverviewPanel(context, tokens, Target.host_overview())
     panel.refresh()
     await panel.idle()
     return panel

@@ -36,7 +36,7 @@ def create_panel(context: AppContext, tokens: Tokens, target: Target) -> Panel:
             return ObjectPanel(context, tokens, target)
         case TargetKind.HOST:
             return HostPanel(context, tokens, target)
-        case TargetKind.SYSTEM:
+        case TargetKind.HOST_OVERVIEW:
             return OverviewPanel(context, tokens, target)
         case TargetKind.TILES:
             return NodeTilesPanel(context, tokens, target)

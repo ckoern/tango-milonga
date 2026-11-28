@@ -59,7 +59,7 @@ UNDO_COLUMN = 3
 NOTHING_TO_OPEN = "Select something to open"
 
 _PANEL_NAMES: dict[TargetKind, str] = {
-    TargetKind.SYSTEM: "system overview",
+    TargetKind.HOST_OVERVIEW: "host overview",
     TargetKind.DEVICE: "device panel",
     TargetKind.SERVER: "server panel",
     TargetKind.CLASS: "class panel",
@@ -193,7 +193,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_status_bar()
         self.navigator.refresh()
-        self.open_target(Target.system())
+        self.open_target(Target.host_overview())
         context.journal.info(f"Connected to {context.tango_host}")
 
     # --------------------------------------------------------------------- panels
@@ -400,10 +400,15 @@ class MainWindow(QMainWindow):
         host_label = QLabel(f"  {self.context.tango_host}  ")
         toolbar.addWidget(host_label)
 
-        system = QAction("System", self)
-        system.setShortcut(QKeySequence("Ctrl+1"))
-        system.triggered.connect(lambda: self.open_target(Target.system()))
-        toolbar.addAction(system)
+        hosts = QAction("Host Overview", self)
+        hosts.setShortcut(QKeySequence("Ctrl+1"))
+        hosts.triggered.connect(lambda: self.open_target(Target.host_overview()))
+        toolbar.addAction(hosts)
+
+        devices = QAction("Device Overview", self)
+        devices.setShortcut(QKeySequence("Ctrl+2"))
+        devices.triggered.connect(lambda: self.open_target(Target.device_overview()))
+        toolbar.addAction(devices)
 
         search = QAction("Search…", self)
         search.setShortcut(QKeySequence("Ctrl+K"))

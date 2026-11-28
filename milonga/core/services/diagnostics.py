@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from milonga.core.backend.protocol import TangoBackend
-from milonga.core.errors import ErrorReport, TangoError
+from milonga.core.errors import DeviceUnreachable, ErrorReport, TangoError
 from milonga.core.model import DeviceVersionInfo
 from milonga.core.names import ServerName
 from milonga.core.tasks import gather_limited
@@ -24,6 +24,9 @@ class ServerDetail:
     stopped_at: datetime | None = None
     version: DeviceVersionInfo | None = None
     error: ErrorReport | None = None
+    stale: bool = False
+    """Not running, though its admin device is still exported: it crashed or
+    was killed, and nobody unexported it."""
 
     def uptime(self, now: datetime | None = None) -> timedelta | None:
         if not self.running or self.started_at is None:
@@ -43,11 +46,18 @@ class Diagnostics:
             return ServerDetail(server, error=ErrorReport.from_exception(error))
         if not info.exported:
             return ServerDetail(server, stopped_at=info.unexported_at)
-        version: DeviceVersionInfo | None = None
         try:
             version = await self._backend.get_device_version(admin)
-        except TangoError:
-            version = None
+        except DeviceUnreachable:
+            return ServerDetail(server, stale=True)
+        except TangoError as error:
+            return ServerDetail(
+                server,
+                running=True,
+                pid=info.pid,
+                started_at=info.exported_at,
+                error=ErrorReport.from_exception(error),
+            )
         return ServerDetail(
             server,
             running=True,

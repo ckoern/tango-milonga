@@ -219,13 +219,18 @@ def _first_available(candidates: tuple[str, ...]) -> str:
     return candidates[-1]
 
 
+FONT_PT = 10.0
+SMALL_FONT_PT = FONT_PT - 2 * 72 / 96
+"""Two pixels smaller at the standard 96 dpi, kept in points so it scales."""
+
+
 def stylesheet(tokens: Tokens) -> str:
     return f"""
 QWidget {{
     background: {tokens.ground};
     color: {tokens.ink};
     font-family: "{ui_font_family()}";
-    font-size: 10pt;
+    font-size: {FONT_PT:g}pt;
 }}
 QMainWindow::separator {{ background: {tokens.line}; width: 1px; height: 1px; }}
 QToolBar {{
@@ -325,6 +330,7 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QSplitter::handle {{ background: {tokens.line}; }}
 QLabel[role="muted"] {{ color: {tokens.ink_3}; }}
+QLabel[textSize="small"] {{ font-size: {SMALL_FONT_PT:g}pt; }}
 QLabel[role="error"] {{ color: {tokens.bad}; }}
 QLabel[role="success"] {{ color: {tokens.ok}; }}
 QLabel[role="title"] {{ color: {tokens.ink_2}; font-weight: 600; }}
@@ -349,6 +355,20 @@ QFrame#hostCard {{
 }}
 QFrame#hostCard[alert="true"] {{ border-color: {tokens.bad}; }}
 QFrame#hostCard QLabel {{ background: transparent; }}
+QFrame#tileSection {{
+    background: {tokens.panel_2};
+    border: 1px solid {tokens.line};
+    border-radius: 6px;
+}}
+QFrame#tileSection[alert="true"] {{ border-color: {tokens.bad}; }}
+QFrame#tileSection QLabel {{ background: transparent; }}
+QToolButton#tileExpand {{
+    border: none;
+    padding: 0 2px;
+    color: {tokens.ink_3};
+    background: transparent;
+}}
+QToolButton#tileExpand:hover {{ color: {tokens.ink}; }}
 QToolTip {{
     background: {tokens.panel_3};
     color: {tokens.ink};
