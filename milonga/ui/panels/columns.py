@@ -11,6 +11,7 @@ from milonga.core.model import (
     ServerSnapshot,
 )
 from milonga.core.services.diagnostics import ServerDetail, format_uptime
+from milonga.ui.format import device_explanation, device_note, device_status
 from milonga.ui.models.tables import Column
 from milonga.ui.theme import run_state_category
 
@@ -20,13 +21,12 @@ def device_columns() -> list[Column[DeviceSnapshot]]:
         Column("Device", lambda row: str(row.name), mono=True, stretch=2),
         Column("Class", lambda row: row.info.class_name),
         Column(
-            "Exported",
-            lambda row: "exported" if row.info.exported else "not exported",
-            category=lambda row: (
-                StateCategory.NOMINAL if row.info.exported else StateCategory.INACTIVE
-            ),
+            "State",
+            lambda row: device_status(row)[0],
+            tooltip=device_explanation,
+            category=lambda row: device_status(row)[1],
         ),
-        Column("PID", lambda row: str(row.info.pid or "—"), align_right=True),
+        Column("Note", lambda row: device_note(row) or "—", tooltip=device_explanation),
         Column("Alias", lambda row: row.info.alias or "—"),
     ]
 

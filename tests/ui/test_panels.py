@@ -49,7 +49,8 @@ async def test_device_panel_of_a_stopped_server_stays_readable(
     backend.stop_server("TangoTest/test")
     panel = DevicePanel(context, tokens, Target.device(DEVICE))
     await _ready(panel)
-    assert panel.header.chip.text() == "NOT EXPORTED"
+    assert panel.header.chip.text() == "NOT RUNNING"
+    assert panel.info._values["Exported"].text() == "no"
     assert panel.values.rowCount() == 0
     assert panel.banner.isVisibleTo(panel) is False
 
@@ -61,7 +62,8 @@ async def test_device_panel_of_a_killed_server_is_not_running(
     backend.stop_server("TangoTest/test", hard=True)
     panel = DevicePanel(context, tokens, Target.device(DEVICE))
     await _ready(panel)
-    assert panel.header.chip.text() == "NOT EXPORTED"
+    assert panel.header.chip.text() == "NOT RUNNING"
+    assert "without unexporting" in panel.header.chip.toolTip()
     assert panel.values.rowCount() == 0
     assert panel.banner.isVisibleTo(panel) is False, "a stopped device is not an error"
     assert "not running" in panel.info._values["Exported"].text()
@@ -117,6 +119,34 @@ async def test_server_panel_of_a_killed_server_is_stopped(
     await _ready(panel)
     assert panel.header.chip.text() == "STOPPED"
     assert "stale export" in panel.info._values["PID"].text()
+
+
+async def test_server_panel_lists_whether_its_devices_run(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.MOVING
+    backend.stop_server("IcePAP/id09", hard=True)
+    panel = ServerPanel(context, tokens, Target.server(ServerName.parse("IcePAP/id09")))
+    await _ready(panel)
+    titles = [column.title for column in panel.devices.columns]
+    assert titles == ["Device", "Class", "State", "Note", "Alias"]
+    state, note = titles.index("State"), titles.index("Note")
+    cells = {
+        panel.devices.index(row, 0).data(): (
+            panel.devices.index(row, state).data(),
+            panel.devices.index(row, note).data(),
+        )
+        for row in range(panel.devices.rowCount())
+    }
+    assert cells["id09/motor/phi"] == ("NOT RUNNING", "stale export")
+
+    backend.start_server("IcePAP/id09")
+    panel.refresh()
+    await _ready(panel)
+    rows = [panel.devices.index(row, state).data() for row in range(panel.devices.rowCount())]
+    assert rows == ["ON"] * 3, "a refresh asks the devices again"
 
 
 async def test_class_panel_shows_class_properties_and_instances(

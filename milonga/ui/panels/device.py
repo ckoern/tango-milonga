@@ -46,7 +46,7 @@ from milonga.core.model import (
 from milonga.core.names import AttributeRef, DeviceName
 from milonga.ui.context import AppContext, Target
 from milonga.ui.dialogs import AttributeConfigDialog
-from milonga.ui.format import format_scalar
+from milonga.ui.format import NO_ANSWER, device_explanation, device_status, format_scalar
 from milonga.ui.live import LiveAttributes
 from milonga.ui.menus import SEPARATOR, MenuEntry, MenuItems, popup
 from milonga.ui.models.tables import ObjectTableModel
@@ -429,13 +429,9 @@ class DevicePanel(Panel):
         self._exported = snapshot.running
         if snapshot.error is not None and not stale:
             self.banner.show_error(snapshot.error, "device")
-        match availability:
-            case DeviceAvailability.NOT_EXPORTED | DeviceAvailability.NOT_RUNNING:
-                self._set_state_chip(None, "NOT EXPORTED")
-            case DeviceAvailability.NO_ANSWER:
-                self._set_state_chip(None)
-            case _:
-                self._set_state_chip(snapshot.state.state)
+        chip, category = device_status(snapshot)
+        self.header.chip.set_state(chip, category)
+        self.header.chip.setToolTip(device_explanation(snapshot))
         self.header.set_header(str(self.device), f"{info.class_name} · {info.server}")
         if stale:
             exported = "in the database only: its server is not running"
@@ -562,14 +558,11 @@ class DevicePanel(Panel):
         if isinstance(widget, (SpectrumView, ImageView)):
             widget.set_value(value)
 
-    def _set_state_chip(self, state: TangoState | None, override: str | None = None) -> None:
+    def _set_state_chip(self, state: TangoState | None) -> None:
         """``None`` means the device did not answer; ``UNKNOWN`` is kept for a
         device that answers it is in that state."""
-        if override is not None:
-            self.header.chip.set_state(override, StateCategory.INACTIVE)
-            return
         if state is None:
-            self.header.chip.set_state("NO ANSWER", StateCategory.UNKNOWN)
+            self.header.chip.set_state(NO_ANSWER, StateCategory.UNKNOWN)
             return
         self.header.chip.set_state(state.value, device_state_category(state))
 

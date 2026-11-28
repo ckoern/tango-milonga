@@ -6,6 +6,7 @@ from milonga.core.enums import DeviceAvailability, StateCategory
 from milonga.core.errors import ErrorReport
 from milonga.core.model import DeviceSnapshot, ServerInfo
 from milonga.core.names import ServerName
+from milonga.core.services.inventory import STATE_MAX_AGE
 from milonga.ui.context import AppContext, Target
 from milonga.ui.models.tables import ObjectTableModel
 from milonga.ui.panels.base import InfoForm, Panel
@@ -22,6 +23,7 @@ class ServerPanel(Panel):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(context, tokens, target, parent)
+        self._loaded = False
         self.server = ServerName.parse(target.name)
         self.info = InfoForm(tokens, self)
         self.devices = ObjectTableModel(device_columns(), self)
@@ -56,7 +58,11 @@ class ServerPanel(Panel):
 
     async def _load_devices(self) -> tuple[DeviceSnapshot, ...]:
         devices = await self.context.backend.get_device_list_for_server(self.server)
-        return await self.context.inventory.device_snapshots(devices, with_state=False)
+        # The first load may reuse states seconds old, from the view this panel
+        # was opened from; a refresh the user asks for asks the devices again.
+        max_age = 0.0 if self._loaded else STATE_MAX_AGE
+        self._loaded = True
+        return await self.context.inventory.recent_device_snapshots(devices, max_age=max_age)
 
     def _apply_info(self, info: ServerInfo) -> None:
         self.header.set_header(

@@ -38,12 +38,13 @@ from milonga.core.services.diagnostics import Diagnostics, ServerDetail, format_
 from milonga.core.services.inventory import STATE_MAX_AGE
 from milonga.core.tasks import gather_limited
 from milonga.ui.context import AppContext, Target
+from milonga.ui.format import NO_ANSWER, device_explanation, device_note, device_status
 from milonga.ui.menus import SEPARATOR, MenuEntry, MenuItems, fill_menu, popup
 from milonga.ui.models.tree import NodeKind, TreeNode
 from milonga.ui.navigator import Scope, ScopeLoader, target_of
 from milonga.ui.panels.base import Panel
 from milonga.ui.panels.overview import host_tile
-from milonga.ui.theme import Tokens, device_state_category
+from milonga.ui.theme import Tokens
 from milonga.ui.tiles import Tile, TileNode, TilePath, TileTree
 
 
@@ -78,7 +79,7 @@ PROBLEMS = frozenset(
     }
 )
 """What "problems only" keeps. A moving motor is busy, not a problem; a device
-that is not exported is, as is one that does not answer."""
+that is not running is, as is one that does not answer."""
 
 
 def is_problem(tile: Tile) -> bool:
@@ -123,64 +124,23 @@ def is_group(node: TreeNode) -> bool:
     return node.expandable and node.kind not in LEAF_WORDS
 
 
-NO_ANSWER = "NO ANSWER"
-NOT_EXPORTED = "NOT EXPORTED"
-
-
 def device_tile(snapshot: DeviceSnapshot, label: str) -> Tile:
-    """The state chip is the device's own answer, never a default.
-
-    A device left exported by a server that died reads as not exported: it is
-    not running, and the PID the database kept is not shown as if it were."""
-    info = snapshot.info
-    name = str(snapshot.name)
-    base = Tile(
+    """The chip is the device's own state, or that it does not run; how the
+    database sees it goes under it — never a PID of a process that is gone."""
+    chip, category = device_status(snapshot)
+    explanation = device_explanation(snapshot)
+    no_answer = snapshot.availability is DeviceAvailability.NO_ANSWER
+    return Tile(
         key=label,
         title=label,
-        subtitle=info.class_name or "—",
-        footer_left=str(info.server),
-        tooltip=name,
+        subtitle=snapshot.info.class_name or "—",
+        chip=chip,
+        category=category,
+        footer_left=str(snapshot.info.server),
+        footer_right=device_note(snapshot),
+        tooltip=f"{snapshot.name}\n{explanation}" if explanation else str(snapshot.name),
+        alert=no_answer or (snapshot.error is not None and not snapshot.info.exported),
     )
-    match snapshot.availability:
-        case DeviceAvailability.RUNNING | DeviceAvailability.UNCHECKED:
-            return replace(
-                base,
-                chip=snapshot.state.state.value,
-                category=device_state_category(snapshot.state.state),
-                footer_right=f"pid {info.pid}" if info.pid else "",
-            )
-        case DeviceAvailability.NOT_RUNNING:
-            return replace(
-                base,
-                chip=NOT_EXPORTED,
-                category=StateCategory.INACTIVE,
-                footer_right="stale export",
-                tooltip=(
-                    f"{name}\nThe database still lists it as exported"
-                    f"{f' (pid {info.pid})' if info.pid else ''}, but nothing answers: "
-                    "its server stopped without unexporting it."
-                ),
-            )
-        case DeviceAvailability.NO_ANSWER:
-            reason = snapshot.error.message if snapshot.error else "no answer"
-            return replace(
-                base,
-                chip=NO_ANSWER,
-                category=StateCategory.UNKNOWN,
-                footer_right=f"pid {info.pid}" if info.pid else "",
-                tooltip=f"{name}\n{reason}",
-                alert=True,
-            )
-        case DeviceAvailability.NOT_EXPORTED:
-            return replace(
-                base,
-                chip=NOT_EXPORTED,
-                category=StateCategory.INACTIVE,
-                alert=snapshot.error is not None,
-                tooltip=(
-                    f"{name}\n{snapshot.error.message}" if snapshot.error else name
-                ),
-            )
 
 
 def server_tile(detail: ServerDetail, node: TreeNode) -> Tile:
@@ -367,8 +327,7 @@ class NodeTilesPanel(Panel):
         )
         self.expand_button.setMenu(self.expand_menu)
 
-        controls.addWidget(self.summary)
-        controls.addStretch(1)
+        controls.addWidget(self.summary, 1)
         controls.addWidget(self.problems_box)
         controls.addWidget(self.expand_button)
         controls.addWidget(self.refresh_button)

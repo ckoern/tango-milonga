@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QTabWidget, QWidget
 from milonga.core.commands import PropertyTarget
 from milonga.core.errors import ErrorReport
 from milonga.core.model import DeviceSnapshot
+from milonga.core.services.inventory import STATE_MAX_AGE
 from milonga.ui.context import AppContext, Target
 from milonga.ui.models.tables import ObjectTableModel
 from milonga.ui.panels.base import Panel
@@ -22,6 +23,7 @@ class ClassPanel(Panel):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(context, tokens, target, parent)
+        self._loaded = False
         self.class_name = target.name
         self.properties = PropertyEditor(
             context, tokens, PropertyTarget.device_class(target.name), self.runner, self
@@ -46,7 +48,11 @@ class ClassPanel(Panel):
 
     async def _load_devices(self) -> tuple[DeviceSnapshot, ...]:
         devices = await self.context.inventory.devices_of_class(self.class_name)
-        return await self.context.inventory.device_snapshots(devices, with_state=False)
+        # The first load may reuse states seconds old, from the view this panel
+        # was opened from; a refresh the user asks for asks the devices again.
+        max_age = 0.0 if self._loaded else STATE_MAX_AGE
+        self._loaded = True
+        return await self.context.inventory.recent_device_snapshots(devices, max_age=max_age)
 
     def _apply_devices(self, snapshots: tuple[DeviceSnapshot, ...]) -> None:
         self.devices.set_rows(snapshots)

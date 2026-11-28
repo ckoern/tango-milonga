@@ -209,7 +209,7 @@ async def test_the_device_overview_starts_at_the_domains(
     assert len(id09.strip._marks) == 5, "one mark per family"
     summary = panel.summary.text()
     assert "3 domains" in summary
-    assert "2 NOT EXPORTED" in summary, "the gauge, and the Starter nobody reaches"
+    assert "2 NOT RUNNING" in summary, "the gauge, and the Starter nobody reaches"
     assert "UNKNOWN" not in summary
 
 
@@ -489,16 +489,27 @@ async def test_a_view_without_problems_says_so(context: AppContext, tokens: Toke
 # ------------------------------------------------------- running or not, truly
 
 
-async def test_a_device_of_a_killed_server_reads_as_not_exported(
+async def test_a_device_of_a_killed_server_is_not_running(
     context: AppContext, tokens: Tokens, backend: FakeBackend
 ) -> None:
     backend.stop_server("TangoTest/test", hard=True)
     panel = await _tiles(context, tokens, Scope.DEVICES, "sys", "tg_test")
     card = panel.grid.card("1")
     assert card is not None
-    assert card.chip.text() == "NOT EXPORTED"
+    assert card.chip.text() == "NOT RUNNING"
     assert card.right.text() == "stale export", "not the PID of a process that is gone"
     assert "without unexporting" in card.left.toolTip()
+
+
+async def test_a_cleanly_stopped_device_is_not_running_and_not_exported(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    backend.stop_server("TangoTest/test")
+    panel = await _tiles(context, tokens, Scope.DEVICES, "sys", "tg_test")
+    card = panel.grid.card("1")
+    assert card is not None
+    assert card.chip.text() == "NOT RUNNING"
+    assert card.right.text() == "not exported"
 
 
 async def test_unknown_is_kept_for_a_device_that_says_so(
@@ -539,3 +550,13 @@ async def test_a_killed_server_tile_is_stopped(
     assert card is not None
     assert card.chip.text() == "STOPPED"
     assert card.right.text() == "stale export"
+
+
+async def test_the_summary_gets_the_room_beside_the_controls(
+    context: AppContext, tokens: Tokens, qtbot
+) -> None:
+    panel = await _overview(context, tokens)
+    qtbot.addWidget(panel)
+    panel.resize(1000, 600)
+    panel.show()
+    qtbot.waitUntil(lambda: panel.summary.width() > 300)

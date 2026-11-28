@@ -5,12 +5,67 @@ from typing import Any
 
 import numpy as np
 
-from milonga.core.enums import AttrDataFormat, TangoState, TangoType
-from milonga.core.model import AttributeSpec, AttributeValue
+from milonga.core.enums import (
+    AttrDataFormat,
+    DeviceAvailability,
+    StateCategory,
+    TangoState,
+    TangoType,
+)
+from milonga.core.model import AttributeSpec, AttributeValue, DeviceSnapshot
+from milonga.ui.theme import device_state_category
 
 ARRAY_PREVIEW = 3
 BOOL_TRUE = frozenset({"1", "true", "yes", "on"})
 BOOL_FALSE = frozenset({"0", "false", "no", "off"})
+
+
+NOT_RUNNING = "NOT RUNNING"
+NO_ANSWER = "NO ANSWER"
+
+
+def device_status(snapshot: DeviceSnapshot) -> tuple[str, StateCategory]:
+    """What a device's chip says: its own state when it answers, otherwise
+    whether it runs at all. How the database sees it is :func:`device_note`."""
+    match snapshot.availability:
+        case DeviceAvailability.NOT_EXPORTED | DeviceAvailability.NOT_RUNNING:
+            return NOT_RUNNING, StateCategory.INACTIVE
+        case DeviceAvailability.NO_ANSWER:
+            return NO_ANSWER, StateCategory.UNKNOWN
+        case _:
+            state = snapshot.state.state
+            return state.value, device_state_category(state)
+
+
+def device_note(snapshot: DeviceSnapshot) -> str:
+    """The small print under the chip, in the database's terms."""
+    info = snapshot.info
+    match snapshot.availability:
+        case DeviceAvailability.NOT_EXPORTED:
+            return "not exported"
+        case DeviceAvailability.NOT_RUNNING:
+            return "stale export"
+        case _:
+            return f"pid {info.pid}" if info.pid else ""
+
+
+def device_explanation(snapshot: DeviceSnapshot) -> str:
+    """A sentence for a tooltip: why the chip says what it says."""
+    info = snapshot.info
+    error = snapshot.error.message if snapshot.error else ""
+    match snapshot.availability:
+        case DeviceAvailability.NOT_EXPORTED:
+            return error or "Not exported: its server was stopped, or never started."
+        case DeviceAvailability.NOT_RUNNING:
+            was = f" (pid {info.pid})" if info.pid else ""
+            return (
+                f"Still exported in the database{was}, but nothing answers: "
+                "its server stopped without unexporting it."
+            )
+        case DeviceAvailability.NO_ANSWER:
+            return error or "Exported, but it did not answer."
+        case _:
+            return snapshot.state.status
 
 
 def format_scalar(value: Any, spec: AttributeSpec) -> str:
