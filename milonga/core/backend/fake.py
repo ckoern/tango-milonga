@@ -83,6 +83,8 @@ class FakeDevice:
     status: str = "Not connected"
     alias: str | None = None
     exported: bool = False
+    alive: bool = False
+    """Whether anything answers: a killed server leaves ``exported`` behind."""
     pid: int | None = None
     ior: str = ""
     exported_at: datetime | None = None
@@ -267,6 +269,8 @@ class FakeBackend:
         self._publish_host(server.host)
 
     def stop_server(self, name: ServerName | str, *, hard: bool = False) -> None:
+        """A clean stop unexports the devices; a kill leaves them exported, with
+        the old PID, as a real server that dies without shutting down does."""
         server = self._server(self._as_server_name(name))
         server.run_state = ServerRunState.STOPPED
         server.pid = None
@@ -275,9 +279,11 @@ class FakeBackend:
             f"{datetime.now():%H:%M:%S}  {'killed' if hard else 'stopped'} {server.name}"
         )
         for device in self._devices_of(server.name):
-            device.exported = False
-            device.pid = None
-            device.unexported_at = datetime.now()
+            device.alive = False
+            if not hard:
+                device.exported = False
+                device.pid = None
+                device.unexported_at = datetime.now()
             device.state = TangoState.UNKNOWN
             device.status = "Server is stopped"
             self._push_device_error(device.name, f"server {server.name} is stopped")
@@ -333,7 +339,7 @@ class FakeBackend:
         while True:
             await asyncio.sleep(interval)
             for device in list(self.devices.values()):
-                if not device.exported:
+                if not device.alive:
                     continue
                 for attribute in list(device.attributes.values()):
                     spec = attribute.spec
@@ -916,6 +922,8 @@ class FakeBackend:
             raise DeviceUnreachable(f"host {host.name} does not answer")
         if not device.exported:
             raise DeviceUnreachable(f"device {name} is not exported")
+        if not device.alive:
+            raise DeviceUnreachable(f"nothing answers for {name}: its server is not running")
         return device
 
     @staticmethod
@@ -935,6 +943,7 @@ class FakeBackend:
     def _export(self, device: FakeDevice) -> None:
         server = self.servers.get(device.server)
         device.exported = True
+        device.alive = True
         device.pid = server.pid if server else None
         device.exported_at = datetime.now()
         device.ior = f"IOR:fake:{device.name}"
@@ -1034,7 +1043,7 @@ class FakeBackend:
             return
         name = starter_device(host)
         device = self.devices.get(name)
-        if device is None or not device.exported:
+        if device is None or not device.alive:
             return
         self._refresh_starter(device)
         for attribute_name in ("Servers", "HostState"):

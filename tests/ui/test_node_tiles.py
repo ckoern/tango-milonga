@@ -209,7 +209,8 @@ async def test_the_device_overview_starts_at_the_domains(
     assert len(id09.strip._marks) == 5, "one mark per family"
     summary = panel.summary.text()
     assert "3 domains" in summary
-    assert "1 NOT EXPORTED" in summary
+    assert "2 NOT EXPORTED" in summary, "the gauge, and the Starter nobody reaches"
+    assert "UNKNOWN" not in summary
 
 
 async def test_the_device_overview_shows_real_states(
@@ -483,3 +484,58 @@ async def test_a_view_without_problems_says_so(context: AppContext, tokens: Toke
     assert panel.grid.cards == {}
     assert "no problems" in panel.summary.text()
     assert not entry(panel.expand_items(), "Expand problems").enabled
+
+
+# ------------------------------------------------------- running or not, truly
+
+
+async def test_a_device_of_a_killed_server_reads_as_not_exported(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    backend.stop_server("TangoTest/test", hard=True)
+    panel = await _tiles(context, tokens, Scope.DEVICES, "sys", "tg_test")
+    card = panel.grid.card("1")
+    assert card is not None
+    assert card.chip.text() == "NOT EXPORTED"
+    assert card.right.text() == "stale export", "not the PID of a process that is gone"
+    assert "without unexporting" in card.left.toolTip()
+
+
+async def test_unknown_is_kept_for_a_device_that_says_so(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("sys/tg_test/1")].state = TangoState.UNKNOWN
+    panel = await _tiles(context, tokens, Scope.DEVICES, "sys", "tg_test")
+    card = panel.grid.card("1")
+    assert card is not None
+    assert card.chip.text() == "UNKNOWN"
+    assert card.right.text().startswith("pid ")
+
+
+async def test_a_device_that_does_not_answer_says_so(
+    context: AppContext, tokens: Tokens, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.core.errors import RequestTimeout
+
+    async def hung(device: DeviceName) -> None:
+        raise RequestTimeout(f"{device} timed out")
+
+    monkeypatch.setattr(backend, "get_device_state", hung)
+    panel = await _tiles(context, tokens, Scope.DEVICES, "sys", "tg_test")
+    card = panel.grid.card("1")
+    assert card is not None
+    assert card.chip.text() == "NO ANSWER"
+    assert "timed out" in card.left.toolTip()
+
+
+async def test_a_killed_server_tile_is_stopped(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    backend.stop_server("IcePAP/id09", hard=True)
+    panel = await _tiles(context, tokens, Scope.SERVERS, "IcePAP")
+    card = panel.grid.card("id09")
+    assert card is not None
+    assert card.chip.text() == "STOPPED"
+    assert card.right.text() == "stale export"

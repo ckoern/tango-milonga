@@ -15,6 +15,7 @@ from milonga.core.enums import (
     AttrQuality,
     AttrWriteType,
     DataSource,
+    DeviceAvailability,
     DisplayLevel,
     EventType,
     HostState,
@@ -223,10 +224,16 @@ class DeviceSnapshot:
     info: DeviceInfo
     state: DeviceStateInfo = field(default_factory=DeviceStateInfo)
     error: ErrorReport | None = None
+    availability: DeviceAvailability = DeviceAvailability.UNCHECKED
 
     @property
     def name(self) -> DeviceName:
         return self.info.name
+
+    @property
+    def running(self) -> bool:
+        """It answered: its state is the device's own, not a default."""
+        return self.availability is DeviceAvailability.RUNNING
 
 
 @dataclass(frozen=True, slots=True)

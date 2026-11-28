@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from milonga.core.enums import StateCategory
+from milonga.core.enums import DeviceAvailability, StateCategory
 from milonga.core.errors import ErrorReport, ObjectNotFound
 from milonga.core.model import DeviceSnapshot, HostSnapshot
 from milonga.core.names import DeviceName, ServerName
@@ -123,27 +123,68 @@ def is_group(node: TreeNode) -> bool:
     return node.expandable and node.kind not in LEAF_WORDS
 
 
+NO_ANSWER = "NO ANSWER"
+NOT_EXPORTED = "NOT EXPORTED"
+
+
 def device_tile(snapshot: DeviceSnapshot, label: str) -> Tile:
-    exported = snapshot.info.exported
-    return Tile(
+    """The state chip is the device's own answer, never a default.
+
+    A device left exported by a server that died reads as not exported: it is
+    not running, and the PID the database kept is not shown as if it were."""
+    info = snapshot.info
+    name = str(snapshot.name)
+    base = Tile(
         key=label,
         title=label,
-        subtitle=snapshot.info.class_name or "—",
-        chip=snapshot.state.state.value if exported else "NOT EXPORTED",
-        category=(
-            device_state_category(snapshot.state.state)
-            if exported
-            else StateCategory.INACTIVE
-        ),
-        footer_left=str(snapshot.info.server),
-        footer_right=f"pid {snapshot.info.pid}" if snapshot.info.pid else "",
-        tooltip=str(snapshot.name),
-        alert=snapshot.error is not None,
+        subtitle=info.class_name or "—",
+        footer_left=str(info.server),
+        tooltip=name,
     )
+    match snapshot.availability:
+        case DeviceAvailability.RUNNING | DeviceAvailability.UNCHECKED:
+            return replace(
+                base,
+                chip=snapshot.state.state.value,
+                category=device_state_category(snapshot.state.state),
+                footer_right=f"pid {info.pid}" if info.pid else "",
+            )
+        case DeviceAvailability.NOT_RUNNING:
+            return replace(
+                base,
+                chip=NOT_EXPORTED,
+                category=StateCategory.INACTIVE,
+                footer_right="stale export",
+                tooltip=(
+                    f"{name}\nThe database still lists it as exported"
+                    f"{f' (pid {info.pid})' if info.pid else ''}, but nothing answers: "
+                    "its server stopped without unexporting it."
+                ),
+            )
+        case DeviceAvailability.NO_ANSWER:
+            reason = snapshot.error.message if snapshot.error else "no answer"
+            return replace(
+                base,
+                chip=NO_ANSWER,
+                category=StateCategory.UNKNOWN,
+                footer_right=f"pid {info.pid}" if info.pid else "",
+                tooltip=f"{name}\n{reason}",
+                alert=True,
+            )
+        case DeviceAvailability.NOT_EXPORTED:
+            return replace(
+                base,
+                chip=NOT_EXPORTED,
+                category=StateCategory.INACTIVE,
+                alert=snapshot.error is not None,
+                tooltip=(
+                    f"{name}\n{snapshot.error.message}" if snapshot.error else name
+                ),
+            )
 
 
 def server_tile(detail: ServerDetail, node: TreeNode) -> Tile:
-    return Tile(
+    tile = Tile(
         key=node.label,
         title=node.label,
         subtitle=node.detail or "—",
@@ -153,6 +194,22 @@ def server_tile(detail: ServerDetail, node: TreeNode) -> Tile:
         footer_right=format_uptime(detail.uptime()) if detail.running else "",
         tooltip=str(detail.name),
     )
+    if detail.stale:
+        return replace(
+            tile,
+            footer_right="stale export",
+            tooltip=f"{detail.name}\nIts admin device is still exported, but nothing "
+            "answers: it stopped without unexporting.",
+        )
+    if detail.error is not None:
+        return replace(
+            tile,
+            chip=NO_ANSWER,
+            category=StateCategory.UNKNOWN,
+            tooltip=f"{detail.name}\n{detail.error.message}",
+            alert=True,
+        )
+    return tile
 
 
 def pending_tile(node: TreeNode, chip: str = PENDING) -> Tile:

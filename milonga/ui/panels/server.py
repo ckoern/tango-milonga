@@ -2,7 +2,7 @@
 
 from PySide6.QtWidgets import QTabWidget, QWidget
 
-from milonga.core.enums import StateCategory
+from milonga.core.enums import DeviceAvailability, StateCategory
 from milonga.core.errors import ErrorReport
 from milonga.core.model import DeviceSnapshot, ServerInfo
 from milonga.core.names import ServerName
@@ -42,9 +42,7 @@ class ServerPanel(Panel):
             backend.get_server_info(self.server), on_result=self._apply_info, on_error=self._failed
         )
         self.runner.run(
-            self.context.inventory.device_snapshot(
-                self.server.admin_device, with_state=False
-            ),
+            self.context.inventory.device_snapshot(self.server.admin_device),
             on_result=self._apply_run_state,
         )
         self.runner.run(self._load_devices(), on_result=self._apply_devices, on_error=self._failed)
@@ -74,13 +72,23 @@ class ServerPanel(Panel):
         )
 
     def _apply_run_state(self, snapshot: DeviceSnapshot) -> None:
-        """A server runs exactly when its admin device is exported."""
-        running = snapshot.info.exported
-        self.header.chip.set_state(
-            "RUNNING" if running else "STOPPED",
-            StateCategory.NOMINAL if running else StateCategory.FAULT,
-        )
-        self.info.set_fields([("PID", str(snapshot.info.pid or "—"))])
+        """A server runs when its admin device answers. Exported is not enough:
+        a server that crashed leaves its admin device exported."""
+        pid = snapshot.info.pid
+        match snapshot.availability:
+            case DeviceAvailability.RUNNING:
+                self.header.chip.set_state("RUNNING", StateCategory.NOMINAL)
+                shown = str(pid or "—")
+            case DeviceAvailability.NO_ANSWER:
+                self.header.chip.set_state("NO ANSWER", StateCategory.UNKNOWN)
+                shown = str(pid or "—")
+            case DeviceAvailability.NOT_RUNNING:
+                self.header.chip.set_state("STOPPED", StateCategory.FAULT)
+                shown = f"— (was {pid}, stale export)" if pid else "— (stale export)"
+            case _:
+                self.header.chip.set_state("STOPPED", StateCategory.FAULT)
+                shown = "—"
+        self.info.set_fields([("PID", shown)])
 
     def _apply_devices(self, snapshots: tuple[DeviceSnapshot, ...]) -> None:
         self.devices.set_rows(snapshots)

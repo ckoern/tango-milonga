@@ -4,7 +4,8 @@ import time
 from collections.abc import Callable, Sequence
 
 from milonga.core.backend.protocol import TangoBackend
-from milonga.core.errors import ErrorReport, TangoError
+from milonga.core.enums import DeviceAvailability
+from milonga.core.errors import DeviceUnreachable, ErrorReport, TangoError
 from milonga.core.model import (
     DeviceInfo,
     DeviceSnapshot,
@@ -46,15 +47,28 @@ class Inventory:
             return DeviceSnapshot(
                 DeviceInfo(device, "", ServerName("unknown", "unknown")),
                 error=ErrorReport.from_exception(error),
+                availability=DeviceAvailability.NOT_EXPORTED,
             )
-        if not with_state or not info.exported:
+        if not info.exported:
+            return DeviceSnapshot(info, availability=DeviceAvailability.NOT_EXPORTED)
+        if not with_state:
             return DeviceSnapshot(info)
         try:
             state = await self._backend.get_device_state(device)
+        except DeviceUnreachable as error:
+            snapshot = DeviceSnapshot(
+                info,
+                error=ErrorReport.from_exception(error),
+                availability=DeviceAvailability.NOT_RUNNING,
+            )
         except TangoError as error:
-            snapshot = DeviceSnapshot(info, error=ErrorReport.from_exception(error))
+            snapshot = DeviceSnapshot(
+                info,
+                error=ErrorReport.from_exception(error),
+                availability=DeviceAvailability.NO_ANSWER,
+            )
         else:
-            snapshot = DeviceSnapshot(info, state)
+            snapshot = DeviceSnapshot(info, state, availability=DeviceAvailability.RUNNING)
         self._recent[device] = (self._clock(), snapshot)
         return snapshot
 
@@ -72,7 +86,8 @@ class Inventory:
         """Snapshots with state, reusing any taken less than ``max_age`` ago.
 
         Only devices the database lists as exported are asked for their state;
-        ``max_age=0`` asks every one of those again.
+        ``max_age=0`` asks every one of those again. One that refuses the
+        connection is not running, whatever the database says.
         """
         now = self._clock()
         stale = [

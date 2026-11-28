@@ -201,6 +201,26 @@ class PollableKind(StrEnum):
     COMMAND = "command"
 
 
+class DeviceAvailability(StrEnum):
+    """Whether a device can be talked to — which the database alone cannot say.
+
+    A server that is stopped unexports its devices; one that crashes or is
+    killed leaves them exported, with the PID it had. Only asking the device
+    tells the two apart.
+    """
+
+    RUNNING = "RUNNING"
+    """It answered."""
+    NOT_EXPORTED = "NOT_EXPORTED"
+    """The database lists it as not exported."""
+    NOT_RUNNING = "NOT_RUNNING"
+    """Exported in the database, but nothing listens there: a stale export."""
+    NO_ANSWER = "NO_ANSWER"
+    """Something is there but did not answer in time, or answered an error."""
+    UNCHECKED = "UNCHECKED"
+    """Exported in the database; nobody asked the device."""
+
+
 class ServerRunState(StrEnum):
     RUNNING = "RUNNING"
     CHANGING = "CHANGING"

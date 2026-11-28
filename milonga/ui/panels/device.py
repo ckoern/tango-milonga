@@ -29,6 +29,7 @@ from milonga.core.commands import PropertyTarget, SetAttributeConfig, SetPolling
 from milonga.core.enums import (
     AttrDataFormat,
     DataSource,
+    DeviceAvailability,
     PollableKind,
     StateCategory,
     TangoState,
@@ -423,21 +424,32 @@ class DevicePanel(Panel):
 
     def _apply_snapshot(self, snapshot: DeviceSnapshot) -> None:
         info = snapshot.info
-        self._exported = info.exported
-        if snapshot.error is not None:
+        availability = snapshot.availability
+        stale = availability is DeviceAvailability.NOT_RUNNING
+        self._exported = snapshot.running
+        if snapshot.error is not None and not stale:
             self.banner.show_error(snapshot.error, "device")
-        self._set_state_chip(
-            snapshot.state.state if info.exported else None,
-            "NOT EXPORTED" if not info.exported else None,
-        )
+        match availability:
+            case DeviceAvailability.NOT_EXPORTED | DeviceAvailability.NOT_RUNNING:
+                self._set_state_chip(None, "NOT EXPORTED")
+            case DeviceAvailability.NO_ANSWER:
+                self._set_state_chip(None)
+            case _:
+                self._set_state_chip(snapshot.state.state)
         self.header.set_header(str(self.device), f"{info.class_name} · {info.server}")
+        if stale:
+            exported = "in the database only: its server is not running"
+            pid = f"— (was {info.pid})" if info.pid else "—"
+        else:
+            exported = "yes" if info.exported else "no"
+            pid = str(info.pid or "—")
         self.info.set_fields(
             [
                 ("Class", info.class_name),
                 ("Server", str(info.server)),
                 ("Host", info.host or "—"),
-                ("Exported", "yes" if info.exported else "no"),
-                ("PID", str(info.pid or "—")),
+                ("Exported", exported),
+                ("PID", pid),
                 ("Alias", info.alias or "—"),
                 ("Status", snapshot.state.status or "—"),
                 ("Exported at", _timestamp(info.exported_at)),
@@ -445,7 +457,7 @@ class DevicePanel(Panel):
                 ("IOR", info.ior or "—"),
             ]
         )
-        if info.exported:
+        if snapshot.running:
             self._load_device_interface()
             self._load_polling()
         else:
@@ -551,11 +563,13 @@ class DevicePanel(Panel):
             widget.set_value(value)
 
     def _set_state_chip(self, state: TangoState | None, override: str | None = None) -> None:
+        """``None`` means the device did not answer; ``UNKNOWN`` is kept for a
+        device that answers it is in that state."""
         if override is not None:
             self.header.chip.set_state(override, StateCategory.INACTIVE)
             return
         if state is None:
-            self.header.chip.set_state("UNKNOWN", StateCategory.UNKNOWN)
+            self.header.chip.set_state("NO ANSWER", StateCategory.UNKNOWN)
             return
         self.header.chip.set_state(state.value, device_state_category(state))
 

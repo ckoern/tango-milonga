@@ -54,6 +54,35 @@ async def test_device_panel_of_a_stopped_server_stays_readable(
     assert panel.banner.isVisibleTo(panel) is False
 
 
+async def test_device_panel_of_a_killed_server_is_not_running(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    pid = backend.devices[DEVICE].pid
+    backend.stop_server("TangoTest/test", hard=True)
+    panel = DevicePanel(context, tokens, Target.device(DEVICE))
+    await _ready(panel)
+    assert panel.header.chip.text() == "NOT EXPORTED"
+    assert panel.values.rowCount() == 0
+    assert panel.banner.isVisibleTo(panel) is False, "a stopped device is not an error"
+    assert "not running" in panel.info._values["Exported"].text()
+    assert panel.info._values["PID"].text() == f"— (was {pid})"
+
+
+async def test_device_panel_tells_no_answer_from_unknown(
+    context: AppContext, tokens: Tokens, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.core.errors import RequestTimeout
+
+    async def hung(device: DeviceName) -> None:
+        raise RequestTimeout(f"{device} timed out")
+
+    monkeypatch.setattr(backend, "get_device_state", hung)
+    panel = DevicePanel(context, tokens, Target.device(DEVICE))
+    await _ready(panel)
+    assert panel.header.chip.text() == "NO ANSWER"
+    assert panel.banner.isVisibleTo(panel) is True
+
+
 async def test_device_panel_reports_a_missing_device(
     context: AppContext, tokens: Tokens
 ) -> None:
@@ -78,6 +107,16 @@ async def test_server_panel_shows_a_stopped_server(
     panel = ServerPanel(context, tokens, Target.server(ServerName.parse("IcePAP/id09")))
     await _ready(panel)
     assert panel.header.chip.text() == "STOPPED"
+
+
+async def test_server_panel_of_a_killed_server_is_stopped(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    backend.stop_server("IcePAP/id09", hard=True)
+    panel = ServerPanel(context, tokens, Target.server(ServerName.parse("IcePAP/id09")))
+    await _ready(panel)
+    assert panel.header.chip.text() == "STOPPED"
+    assert "stale export" in panel.info._values["PID"].text()
 
 
 async def test_class_panel_shows_class_properties_and_instances(
