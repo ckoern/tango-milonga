@@ -270,3 +270,106 @@ async def test_states_fill_in_a_chunk_at_a_time(
     assert len(seen) == 15
     assert "checking" in seen[0]
     assert "checking" not in seen[-1]
+
+
+# ------------------------------------------------------------ expanding in place
+
+
+async def test_a_domain_expands_into_its_families(context: AppContext, tokens: Tokens) -> None:
+    panel = await _overview(context, tokens)
+    id09 = panel.grid.card("id09")
+    assert id09 is not None and id09.expandable
+    panel.toggle(("id09",))
+    section = panel.grid.section(("id09",))
+    assert section is not None
+    assert set(section.level.flow.cards) == {"alarm", "det", "icepap", "motor", "vac"}
+    assert "id09" not in panel.grid.cards
+    assert section.header.chip.text() == "5/6"
+
+
+async def test_a_family_expands_into_its_devices(
+    context: AppContext, tokens: Tokens, backend: FakeBackend
+) -> None:
+    from milonga.core.enums import TangoState
+
+    backend.devices[DeviceName.parse("id09/motor/phi")].state = TangoState.FAULT
+    panel = await _overview(context, tokens)
+    panel.toggle(("id09",))
+    panel.toggle(("id09", "motor"))
+    phi = panel.grid.card(("id09", "motor", "phi"))
+    assert phi is not None
+    assert phi.chip.text() == "FAULT"
+    assert not phi.expandable, "a device is a leaf"
+    family = panel.grid.section(("id09", "motor"))
+    assert family is not None
+    assert family.rail.category is StateCategory.FAULT
+
+
+async def test_folding_a_branch_remembers_what_was_open_inside(
+    context: AppContext, tokens: Tokens
+) -> None:
+    panel = await _overview(context, tokens)
+    panel.toggle(("id09",))
+    panel.toggle(("id09", "motor"))
+    panel.toggle(("id09",))
+    assert panel.grid.section(("id09",)) is None
+    panel.toggle(("id09",))
+    assert panel.grid.section(("id09", "motor")) is not None
+
+
+async def test_expansion_survives_a_refresh(context: AppContext, tokens: Tokens) -> None:
+    panel = await _overview(context, tokens)
+    panel.toggle(("sys",))
+    panel.refresh()
+    await panel.idle()
+    assert panel.grid.section(("sys",)) is not None
+
+
+async def test_leaves_and_unknown_paths_do_not_expand(context: AppContext, tokens: Tokens) -> None:
+    panel = await _tiles(context, tokens, Scope.DEVICES, "id09", "motor")
+    panel.toggle(("phi",))
+    panel.toggle(("nowhere",))
+    assert panel.expanded == frozenset()
+
+
+async def test_nested_tiles_open_with_their_whole_path(context: AppContext, tokens: Tokens) -> None:
+    opened: list[Target] = []
+    context.open_target = opened.append
+    panel = await _overview(context, tokens)
+    panel.activate(("id09", "motor"))
+    assert opened[-1] == Target.tiles("DEVICES", ("id09", "motor"))
+    panel.activate(("id09", "motor", "phi"))
+    assert opened[-1] == Target.device(DeviceName.parse("id09/motor/phi"))
+
+
+async def test_a_branch_menu_offers_to_expand_and_collapse(
+    context: AppContext, tokens: Tokens
+) -> None:
+    panel = await _overview(context, tokens)
+    assert labels(panel.items(("id09",))) == ["Expand", "Open tiles", "Refresh"]
+    panel.toggle(("id09",))
+    assert labels(panel.items(("id09",)))[0] == "Collapse"
+    assert labels(panel.items(("id09", "motor", "phi"))) == ["Open panel", "Refresh"]
+
+
+async def test_expanding_in_a_large_view_checks_only_that_branch(
+    context: AppContext, tokens: Tokens, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.ui.panels import node_tiles
+
+    monkeypatch.setattr(node_tiles, "MEMBER_LIMIT", 3)
+    panel = await _overview(context, tokens)
+    assert "get_device_state" not in backend.call_log
+    sys = panel.grid.card("sys")
+    assert sys is not None and sys.right.text() == "not checked"
+
+    panel.toggle(("sys",))
+    await panel.idle()
+    assert backend.call_log.count("get_device_state") == 3
+    section = panel.grid.section(("sys",))
+    assert section is not None and section.header.chip.text() == "3/3"
+    assert "3 ON" in panel.summary.text()
+
+    panel.toggle(("id09",))
+    await panel.idle()
+    assert backend.call_log.count("get_device_state") == 3, "six devices are too many"

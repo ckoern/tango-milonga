@@ -349,6 +349,20 @@ QFrame#hostCard {{
 }}
 QFrame#hostCard[alert="true"] {{ border-color: {tokens.bad}; }}
 QFrame#hostCard QLabel {{ background: transparent; }}
+QFrame#tileSection {{
+    background: {tokens.panel_2};
+    border: 1px solid {tokens.line};
+    border-radius: 6px;
+}}
+QFrame#tileSection[alert="true"] {{ border-color: {tokens.bad}; }}
+QFrame#tileSection QLabel {{ background: transparent; }}
+QToolButton#tileExpand {{
+    border: none;
+    padding: 0 2px;
+    color: {tokens.ink_3};
+    background: transparent;
+}}
+QToolButton#tileExpand:hover {{ color: {tokens.ink}; }}
 QToolTip {{
     background: {tokens.panel_3};
     color: {tokens.ink};

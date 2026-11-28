@@ -3,7 +3,8 @@
 Double-clicking a branch asks what is in it and how each member is: the
 families of a domain, the instances of a server, the devices of a class. With
 no branch given, the tiles start at the scope's roots — the Device Overview is
-the device tree seen that way.
+the device tree seen that way. A tile that holds others expands in place, as
+deep as the tree goes.
 
 Loading happens in two passes. The first walks the database down to the
 leaves (devices, servers, hosts) and shows every tile at once, with its
@@ -15,7 +16,7 @@ its shape immediately and fills in its states as they arrive.
 import asyncio
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
@@ -34,7 +35,7 @@ from milonga.ui.navigator import Scope, ScopeLoader, target_of
 from milonga.ui.panels.base import Panel
 from milonga.ui.panels.overview import host_tile
 from milonga.ui.theme import Tokens, device_state_category
-from milonga.ui.tiles import Tile, TileGrid
+from milonga.ui.tiles import Tile, TileNode, TilePath, TileTree
 
 
 def counted(amount: int, word: str) -> str:
@@ -46,8 +47,9 @@ def counted(amount: int, word: str) -> str:
 
 
 MEMBER_LIMIT = 5000
-"""Above this many leaves, a branch is counted rather than looked at: asking
-every device of a whole site how it is would be a flood of calls."""
+"""Above this many leaves, a view is counted rather than looked at: asking
+every device of a whole site how it is would be a flood of calls. Expanding a
+branch then asks the leaves under it, if they are no more than this."""
 
 CHUNK = 32
 """Leaves asked per round; each round updates the tiles once."""
@@ -240,12 +242,14 @@ class NodeTilesPanel(Panel):
         self.scope = Scope[scope_name]
         self.path = tuple(path)
         self.loader = ScopeLoader(context, self.scope)
-        self._children: dict[str, TreeNode] = {}
         self._branches: list[Branch] = []
         self._described: dict[int, Tile] = {}
+        self._requested: set[int] = set()
+        self._expanded: set[TilePath] = set()
         self._count_only = False
         self._generation = 0
-        self._states: asyncio.Task[None] | None = None
+        self._max_age = STATE_MAX_AGE
+        self._states: list[asyncio.Task[None]] = []
 
         self.summary = QLabel(self)
         self.refresh_button = QPushButton("Refresh", self)
@@ -256,8 +260,9 @@ class NodeTilesPanel(Panel):
         controls.addStretch(1)
         controls.addWidget(self.refresh_button)
 
-        self.grid = TileGrid(tokens, self)
-        self.grid.activated.connect(self.open_member)
+        self.grid = TileTree(tokens, self)
+        self.grid.activated.connect(self.activate)
+        self.grid.toggled.connect(self.toggle)
         self.grid.menuRequested.connect(self._menu)
 
         layout = self.base_layout()
@@ -277,20 +282,27 @@ class NodeTilesPanel(Panel):
             return self.path[-1]
         return "Device Overview" if self.scope is Scope.DEVICES else self.scope.value
 
+    @property
+    def expanded(self) -> frozenset[TilePath]:
+        return frozenset(self._expanded)
+
     def refresh(self) -> None:
-        """Asks every leaf again: a refresh the user asks for is never cached."""
+        """Asks every leaf again: a refresh the user asks for is never cached.
+
+        What is expanded stays expanded, as long as it is still there."""
         self._reload(max_age=0.0)
 
     def _reload(self, *, max_age: float) -> None:
         self._generation += 1
         generation = self._generation
-        if self._states is not None:
-            self._states.cancel()
-            self._states = None
+        self._max_age = max_age
+        for task in self._states:
+            task.cancel()
+        self._states = []
         self.banner.clear()
         self.runner.run(
             self._walk_branches(),
-            on_result=lambda branches: self._show_structure(generation, branches, max_age),
+            on_result=lambda branches: self._show_structure(generation, branches),
             on_error=self._failed,
         )
 
@@ -325,12 +337,12 @@ class NodeTilesPanel(Panel):
             nodes = list(await self.loader.children(node))
         return node
 
-    def _show_structure(self, generation: int, branches: list[Branch], max_age: float) -> None:
+    def _show_structure(self, generation: int, branches: list[Branch]) -> None:
         if generation != self._generation:
             return
         self._branches = branches
-        self._children = {branch.node.label: branch.node for branch in branches}
         self._described = {}
+        self._requested = set()
         leaves = [leaf for branch in branches for leaf in branch.leaves()]
         self._count_only = len(leaves) > MEMBER_LIMIT
         for leaf in leaves:
@@ -338,19 +350,36 @@ class NodeTilesPanel(Panel):
                 self._described[id(leaf)] = host_tile(leaf.payload)
             elif leaf.kind not in LEAF_WORDS:
                 self._described[id(leaf)] = plain_tile(leaf)
-            elif self._count_only:
-                self._described[id(leaf)] = pending_tile(leaf, chip="")
-        self.grid.set_tiles(self._tiles())
-        self._update_summary()
         if self._count_only:
-            return
-        waiting = [leaf for leaf in leaves if id(leaf) not in self._described]
-        if waiting:
-            self._states = self.runner.run(
-                self._describe_all(generation, waiting, max_age), on_error=self._failed
-            )
+            leaves = [
+                leaf
+                for path in sorted(self._expanded, key=len)
+                if (branch := self.branch(path)) is not None
+                for leaf in branch.leaves()
+            ]
+        self._render()
+        self._request(generation, leaves)
 
     # ----------------------------------------------------------- the second pass
+
+    def _request(self, generation: int, leaves: Sequence[TreeNode]) -> None:
+        waiting = [
+            leaf
+            for leaf in dict.fromkeys(leaves)
+            if id(leaf) not in self._described and id(leaf) not in self._requested
+        ]
+        if not waiting:
+            return
+        self._requested.update(id(leaf) for leaf in waiting)
+        self._render()
+        task = self.runner.run(
+            self._describe_all(generation, waiting, self._max_age), on_error=self._failed
+        )
+        if task is not None:
+            self._states.append(task)
+            task.add_done_callback(
+                lambda done: self._states.remove(done) if done in self._states else None
+            )
 
     async def _describe_all(
         self, generation: int, leaves: Sequence[TreeNode], max_age: float
@@ -389,37 +418,96 @@ class NodeTilesPanel(Panel):
             return
         for leaf, tile in described:
             self._described[id(leaf)] = tile
-        for tile in self._tiles():
-            self.grid.update_tile(tile)
-        self._update_summary()
+        self._render()
+
+    # ------------------------------------------------------------------ expanding
+
+    def branch(self, path: TilePath) -> Branch | None:
+        """The branch at ``path``, keys counted from this panel's own level."""
+        branches = self._branches
+        found: Branch | None = None
+        for key in path:
+            found = next((branch for branch in branches if branch.node.label == key), None)
+            if found is None:
+                return None
+            branches = found.children
+        return found
+
+    def can_expand(self, path: TilePath) -> bool:
+        branch = self.branch(path)
+        return branch is not None and is_group(branch.node) and bool(branch.children)
+
+    def toggle(self, path: TilePath) -> None:
+        """Expand a branch in place, or fold it back into its tile.
+
+        Folding keeps what was open inside it, so opening it again shows the
+        same depth as before."""
+        if path in self._expanded:
+            self._expanded.discard(path)
+            self._render()
+            return
+        branch = self.branch(path)
+        if branch is None or not self.can_expand(path):
+            return
+        self._expanded.add(path)
+        self._render()
+        if self._count_only:
+            leaves = list(branch.leaves())
+            if len(leaves) <= MEMBER_LIMIT:
+                self._request(self._generation, leaves)
 
     # ------------------------------------------------------------------- display
+
+    def _leaf_tile(self, node: TreeNode) -> Tile:
+        described = self._described.get(id(node))
+        if described is not None:
+            return described
+        return pending_tile(node, PENDING if id(node) in self._requested else "")
 
     def _tile(self, branch: Branch) -> Tile:
         node = branch.node
         if not is_group(node):
-            return self._described.get(id(node)) or pending_tile(node)
+            return self._leaf_tile(node)
         members = [self._tile(child) for child in branch.children]
         leaf_nodes = list(branch.leaves())
-        leaves = [self._described.get(id(leaf)) or pending_tile(leaf) for leaf in leaf_nodes]
+        leaves = [self._leaf_tile(leaf) for leaf in leaf_nodes]
         member_kinds = {child.node.kind for child in branch.children}
         member_word: str | None = None
         if any(is_group(child.node) for child in branch.children):
             member_word = next(iter(member_kinds)).value if len(member_kinds) == 1 else "member"
+        unchecked = not any(
+            id(leaf) in self._requested or id(leaf) in self._described for leaf in leaf_nodes
+        )
         return group_tile(
             node,
             members,
             leaves,
             member_word=member_word,
             word=leaf_word(leaf_nodes),
-            count_only=self._count_only,
+            count_only=unchecked,
         )
 
-    def _tiles(self) -> list[Tile]:
-        return [self._tile(branch) for branch in self._branches]
+    def _view(self, branch: Branch, path: TilePath) -> TileNode:
+        expandable = self.can_expand(path)
+        tile = replace(self._tile(branch), expandable=expandable)
+        if not (expandable and path in self._expanded):
+            return TileNode(tile)
+        return TileNode(
+            tile,
+            expanded=True,
+            children=tuple(
+                self._view(child, (*path, child.node.label)) for child in branch.children
+            ),
+        )
+
+    def _render(self) -> None:
+        self.grid.set_nodes(
+            [self._view(branch, (branch.node.label,)) for branch in self._branches]
+        )
+        self._update_summary()
 
     def _update_summary(self) -> None:
-        children = list(self._children.values())
+        children = [branch.node for branch in self._branches]
         kinds = sorted({child.kind.value for child in children})
         parts = [
             counted(sum(1 for child in children if child.kind.value == kind), kind)
@@ -428,36 +516,47 @@ class NodeTilesPanel(Panel):
         leaf_nodes = [leaf for branch in self._branches for leaf in branch.leaves()]
         if any(is_group(child) for child in children):
             parts.append(counted(len(leaf_nodes), leaf_word(leaf_nodes)))
+        tiles = [self._described.get(id(leaf)) for leaf in leaf_nodes]
+        chips = Counter(tile.chip for tile in tiles if tile is not None and tile.chip)
+        parts += [f"{amount} {chip}" for chip, amount in chips.most_common()]
+        waiting = sum(
+            1
+            for leaf in leaf_nodes
+            if id(leaf) in self._requested and id(leaf) not in self._described
+        )
+        if waiting:
+            parts.append(f"checking {waiting}…")
         if self._count_only:
-            parts.append("too many to check, open a branch for states")
-        else:
-            tiles = [self._described.get(id(leaf)) for leaf in leaf_nodes]
-            chips = Counter(tile.chip for tile in tiles if tile is not None and tile.chip)
-            parts += [f"{amount} {chip}" for chip, amount in chips.most_common()]
-            waiting = sum(1 for tile in tiles if tile is None)
-            if waiting:
-                parts.append(f"checking {waiting}…")
+            parts.append("too many to check at once: expand a branch for its states")
         self.summary.setText("   ·   ".join(parts) or "nothing")
 
     # -------------------------------------------------------------------- opening
 
-    def open_member(self, key: str) -> None:
+    def activate(self, path: TilePath) -> None:
         """A branch opens as tiles of its own; a leaf opens its panel."""
-        node = self._children.get(key)
-        if node is None:
+        branch = self.branch(path)
+        if branch is None:
             return
-        target = self.tiles_target(node) if node.expandable else target_of(node)
+        node = branch.node
+        target = self.tiles_target(path) if node.expandable else target_of(node)
         if target is not None:
             self.context.open_target(target)
 
-    def tiles_target(self, node: TreeNode) -> Target:
-        return Target.tiles(self.scope.name, (*self.path, node.label))
+    def open_member(self, key: str) -> None:
+        self.activate((key,))
 
-    def member_items(self, key: str) -> MenuItems:
-        node = self._children.get(key)
-        if node is None:
+    def tiles_target(self, path: TilePath) -> Target:
+        return Target.tiles(self.scope.name, (*self.path, *path))
+
+    def items(self, path: TilePath) -> MenuItems:
+        branch = self.branch(path)
+        if branch is None:
             return []
+        node = branch.node
         items: list[MenuEntry | None] = []
+        if self.can_expand(path):
+            label = "Collapse" if path in self._expanded else "Expand"
+            items += [MenuEntry(label, lambda: self.toggle(path)), SEPARATOR]
         target = target_of(node)
         if target is not None:
             items.append(
@@ -467,18 +566,20 @@ class NodeTilesPanel(Panel):
             items.append(
                 MenuEntry(
                     "Open tiles",
-                    lambda: self.context.open_target(self.tiles_target(node)),
+                    lambda: self.context.open_target(self.tiles_target(path)),
                 )
             )
-        if items:
+        if items and items[-1] is not None:
             items.append(SEPARATOR)
         items.append(MenuEntry("Refresh", self.refresh))
         return items
 
-    def _menu(self, key: str, point: QPoint) -> None:
-        card = self.grid.card(key)
-        if card is not None:
-            popup(card, point, self.member_items(key))
+    def member_items(self, key: str) -> MenuItems:
+        return self.items((key,))
+
+    def _menu(self, path: TilePath, widget: QWidget | None, point: QPoint) -> None:
+        if widget is not None:
+            popup(widget, point, self.items(path))
 
     def _failed(self, report: ErrorReport) -> None:
         self.banner.show_error(report, self.title)
