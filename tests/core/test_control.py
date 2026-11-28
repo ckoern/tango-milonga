@@ -283,3 +283,63 @@ async def test_one_failing_host_does_not_break_the_others(
     assert failed.error is not None
     assert failed.error.reason == "ValueError"
     assert any(s.error is None for name, s in snapshots.items() if name != HOST)
+
+
+# --------------------------------------------- running means answering, not exported
+
+
+async def test_a_killed_server_is_not_running(
+    control: StarterControl, backend: FakeBackend
+) -> None:
+    backend.stop_server(TEST, hard=True)
+    assert (await backend.get_device_info(TEST.admin_device)).exported, "a stale export"
+    assert not await control.is_running(TEST)
+    state, _device = await control.admin_run_state(TEST)
+    assert state is ServerRunState.STOPPED
+
+
+async def test_a_hung_server_still_runs(
+    control: StarterControl, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from milonga.core.errors import RequestTimeout
+    from milonga.core.names import DeviceName
+
+    async def hung(device: DeviceName) -> float:
+        raise RequestTimeout(f"{device} timed out")
+
+    monkeypatch.setattr(backend, "ping", hung)
+    assert await control.is_running(TEST), "starting it again would make a second process"
+    state, _device = await control.admin_run_state(TEST)
+    assert state is ServerRunState.NOT_RESPONDING
+
+
+async def test_a_start_after_a_crash_waits_for_the_new_process(backend: FakeBackend) -> None:
+    from milonga.core.errors import CommandFailed
+
+    control = StarterControl(backend, start_timeout=0.05, exit_grace=0.0)
+    backend.stop_server(TEST, hard=True)
+    original = backend.start_server
+    backend.start_server = lambda name, **kwargs: None  # type: ignore[method-assign]
+    try:
+        with pytest.raises(CommandFailed, match="did not register within"):
+            await control.start_and_confirm(HOST, TEST)
+    finally:
+        backend.start_server = original  # type: ignore[method-assign]
+
+
+async def test_a_crashed_server_can_be_restarted(backend: FakeBackend) -> None:
+    control = StarterControl(backend, stop_timeout=0.5, exit_grace=0.0)
+    backend.stop_server(TEST, hard=True)
+    await control.restart_server(HOST, TEST)
+    assert backend.servers[TEST].run_state is ServerRunState.RUNNING
+    assert await control.is_running(TEST)
+
+
+async def test_an_uncontrolled_server_that_crashed_is_probed_as_stopped(
+    control: StarterControl, backend: FakeBackend
+) -> None:
+    server = backend.register_server("Spare/one", HOST, running=True)
+    backend.stop_server(server.name, hard=True)
+    probed = await control.probe_server(HOST, server.name)
+    assert probed.run_state is ServerRunState.STOPPED
+    assert probed.pid is None, "not the PID of a process that is gone"

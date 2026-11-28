@@ -392,9 +392,11 @@ class _Breaker:
     open_until: float = 0.0
 
     def check(self, host: str) -> None:
+        """Raises a timeout: the calls are cut short because the host is slow,
+        not because anything refused them."""
         remaining = self.open_until - time.monotonic()
         if remaining > 0:
-            raise DeviceUnreachable(
+            raise RequestTimeout(
                 f"host {host} stopped answering; next attempt in {remaining:.0f} s",
                 context=ErrorContext("call", host),
             )

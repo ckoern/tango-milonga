@@ -13,8 +13,9 @@ from typing import Any
 
 from milonga.core.backend.protocol import TangoBackend
 from milonga.core.enums import NOT_CONTROLLED_LEVEL, ServerRunState
-from milonga.core.errors import CommandFailed, ErrorReport, TangoError
+from milonga.core.errors import CommandFailed, ErrorReport, RequestTimeout, TangoError
 from milonga.core.model import (
+    DeviceInfo,
     HostSnapshot,
     ServerInfo,
     ServerSnapshot,
@@ -145,27 +146,41 @@ class StarterControl:
             updated_at=values[0].timestamp if values else 0.0,
         )
 
-    async def probe_server(self, host: str, server: ServerName) -> ServerSnapshot:
-        """The run state of a server the Starter does not report.
+    async def admin_run_state(self, server: ServerName) -> tuple[ServerRunState, DeviceInfo | None]:
+        """Whether a server runs, asked of its admin device rather than read
+        from the database.
 
-        Its admin device is exported while it runs; an export left behind by
-        a crash is told apart by the ping failing.
+        A server that stops unexports its admin device; one that crashes or is
+        killed leaves it exported, so the export only counts if the device
+        answers. One that is there but does not answer in time is hung, not
+        gone: it still runs, and starting it again would make a second process.
         """
         admin = server.admin_device
-        info = ServerInfo(server, host, NOT_CONTROLLED_LEVEL, controlled=False)
         try:
             device = await self._backend.get_device_info(admin)
         except TangoError:
-            return ServerSnapshot(info, ServerRunState.UNKNOWN)
+            return ServerRunState.UNKNOWN, None
         if not device.exported:
-            return ServerSnapshot(info, ServerRunState.STOPPED, stopped_at=device.unexported_at)
+            return ServerRunState.STOPPED, device
         try:
             await self._backend.ping(admin)
+        except RequestTimeout:
+            return ServerRunState.NOT_RESPONDING, device
         except TangoError:
-            return ServerSnapshot(info, ServerRunState.NOT_RESPONDING, pid=device.pid)
-        return ServerSnapshot(
-            info, ServerRunState.RUNNING, pid=device.pid, started_at=device.exported_at
-        )
+            return ServerRunState.STOPPED, device
+        return ServerRunState.RUNNING, device
+
+    async def probe_server(self, host: str, server: ServerName) -> ServerSnapshot:
+        """The run state of a server the Starter does not report."""
+        info = ServerInfo(server, host, NOT_CONTROLLED_LEVEL, controlled=False)
+        state, device = await self.admin_run_state(server)
+        if device is None:
+            return ServerSnapshot(info, state)
+        if state is ServerRunState.STOPPED:
+            stopped_at = device.unexported_at if not device.exported else None
+            return ServerSnapshot(info, state, stopped_at=stopped_at)
+        started_at = device.exported_at if state is ServerRunState.RUNNING else None
+        return ServerSnapshot(info, state, pid=device.pid, started_at=started_at)
 
     async def host_snapshots(
         self, hosts: Sequence[str], *, groups: dict[str, str] | None = None
@@ -273,11 +288,10 @@ class StarterControl:
         await self._backend.execute_command(server.admin_device, "RestartServer")
 
     async def is_running(self, server: ServerName) -> bool:
-        try:
-            info = await self._backend.get_device_info(server.admin_device)
-        except TangoError:
-            return False
-        return info.exported
+        """Its admin device answers, or is there and hung — see
+        :meth:`admin_run_state`. A stale export does not count."""
+        state, _device = await self.admin_run_state(server)
+        return state in (ServerRunState.RUNNING, ServerRunState.NOT_RESPONDING)
 
     async def wait_until(self, server: ServerName, *, running: bool, timeout: float) -> bool:
         loop = asyncio.get_running_loop()
